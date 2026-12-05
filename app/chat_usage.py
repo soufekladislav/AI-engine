@@ -7,17 +7,31 @@ from app.models import Job, JobBilling, ChatUsageUser, RuntimeSetting
 from app.accounts import credit_price_czk, credit_setting
 
 
+def identity_keys(identity):
+    """Local identity is explicitly typed, not a fabricated central ID."""
+    uid=str(identity.get('chat_user_id') or '')
+    fresh=str(identity.get('fresh_user_id') or '')
+    if identity.get('account_kind')=='local' and identity.get('fresh_user_id') is None:
+        fresh='local'
+    if not uid.isdecimal() or len(uid)>20 or int(uid)<=0:
+        return None
+    if fresh!='local' and (not fresh.isdecimal() or len(fresh)>40 or int(fresh)<=0):
+        return None
+    if fresh=='local' and (identity.get('account_kind')!='local' or identity.get('fresh_user_id') is not None):
+        return None
+    return 'chat:'+uid,fresh
+
+
 def accept_chat_identity(db, payload):
     identity=payload.context.pop('chat_identity', None)
     if not isinstance(identity,dict):
         payload.user_id=None
         return None
-    uid=str(identity.get('chat_user_id') or '')
-    fresh=str(identity.get('fresh_user_id') or '')
-    if not uid.isdecimal() or len(uid)>20 or not fresh.isdecimal() or len(fresh)>40:
+    keys=identity_keys(identity)
+    if not keys:
         payload.user_id=None
         return None
-    key='chat:'+uid
+    key,fresh=keys
     payload.user_id=key
     row=db.get(ChatUsageUser,key)
     if row is not None and row.fresh_user_id != fresh:
@@ -125,11 +139,10 @@ def sync_chat_users(db):
         updated=0
         for identity in data['users'][:5000]:
             # Trusted endpoint, still validate row shape, avoid reassignment.
-            key=str(identity.get('chat_user_id') or '')
-            fresh=str(identity.get('fresh_user_id') or '')
-            if not key.isdecimal() or len(key)>20 or not fresh.isdecimal() or len(fresh)>40:
-                continue
-            ck='chat:'+key
+            if not isinstance(identity,dict):continue
+            keys=identity_keys(identity)
+            if not keys:continue
+            ck,fresh=keys
             row=db.get(ChatUsageUser,ck)
             if row is not None and row.fresh_user_id != fresh:
                 continue
@@ -144,3 +157,9 @@ def sync_chat_users(db):
     except (httpx.HTTPError,ValueError,TypeError,KeyError):
         db.rollback()
         return {'state':'unavailable'}
+
+
+def account_usage_report(db):
+    # Only aggregate numbers; never return prompts, e-mail, model payloads or jobs.
+    fields=('jobs','input_tokens','output_tokens','credits','cost_usd','cost_czk','unbilled','missing_fx')
+    return {r['id'][5:]:{k:r[k] for k in fields} for r in chat_user_summary(db) if r['id'].startswith('chat:')}
