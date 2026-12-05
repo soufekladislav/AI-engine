@@ -40,7 +40,7 @@ from app.accounts import make_invitation, accept_invitation, admin_suspended
 from app.admin_customers import initialize_trash, audit, trash_account, purge_trash
 from app.account_finance import account_finance, accounts_finance_overview
 from app.fx_cnb import refresh_cnb_fx, fx_status
-from app.chat_usage import accept_chat_identity, chat_user_summary, sync_chat_users
+from app.chat_usage import accept_chat_identity, chat_user_summary, sync_chat_users, account_usage_report
 from app.accounts import authenticate, create_account, create_connector, rotate_connector, delete_connector, find_connector, balance, create_order, mark_order_paid, bind_job, credit_price_czk, credit_setting, credits_per_usd, verification_token, verify_email_token, is_verified, password_reset_token, reset_password, manually_verify_account
 from app.database_admin import test_connection, migrate_current, save_env_database
 from app.mailer import smtp_config, send_email, save_env_secret
@@ -2062,6 +2062,15 @@ def admin_accounts_orders():
         app.logger.exception('Admin orders sync failed')
         return render_template('admin_account_orders.html',orders=[],page=page,has_more=False,
             error='Objednávky se nyní nepodařilo načíst z e-shopu. Stav objednávek zde neměň.',source=''),503
+
+
+@app.get('/v1/internal/chat/usage')
+@require_api_key
+def internal_chat_usage():
+    if not getattr(g,'trusted_chat',False):
+        return json_error('Dedicated Chat service key required',403)
+    with SessionLocal() as db:
+        return jsonify(ok=True, accounts=account_usage_report(db), currency='USD', basis='completed_jobs_estimated_cost')
 
 
 @app.get('/admin/chat-usage')

@@ -30,3 +30,6 @@ HTTPS, oddělené klíče, minimalizace dat a redakce tajných údajů, limity o
 ## Poznámky
 
 API dokumentace popisuje skutečně existující endpointy a neslibuje novou capability ani změnu routingu. Uživatelé používají standardní AI přístup; zřízení další aplikace samo o sobě nevyžaduje programovou změnu Engine.
+
+## Interní provozní přehled Fresh Chat
+GET /v1/internal/chat/usage vyžaduje dedikovaný FRESH_CHAT_ENGINE_KEY (nikoli zákaznický nebo běžný API klíč). Vrací pouze agregované odhady dokončených úloh podle stabilního lokálního ID Chatu, počet úloh, tokeny, kredity, měnu USD a odhad Kč při dostupném kurzu. Bez promptů a e-mailů. Lokální testeři předávají account_kind=local a fresh_user_id=null v ověřeném chat_identity; nejde o nové Fresh Key propojení. Staré nepřiřazené úlohy nelze bezpečně zpětně přiřadit. Jde o odhady ceníků, nikoli faktury ani úplný audit neúspěšných pokusů.
