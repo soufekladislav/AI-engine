@@ -698,7 +698,7 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
     prompt = job.prompt_payload or ""
     context, contract = _provider_context(job)
     search_mode=job.operation in search_tools.SEARCH_OPERATIONS
-    if search_mode and (job.status!="claimed" or not context.get("_engine_search_sync")):
+    if search_mode and (job.status!="claimed" or context.get("_engine_search_sync") is not True):
         return fail_job_safely(db,job,"search_requires_authorized_sync")
     job.status = "running"
     job.started_at = utcnow()
@@ -876,7 +876,7 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
     trace["initial_selected_provider"] = primary_provider
     trace["selected_route"] = primary.route.code
     trace["fallback_used"] = False
-    trace["provider_calls"] = 0
+    trace["provider_calls"] = search_state["calls"] if search_state else 0
     trace["single_shot"] = max_provider_calls == 1
     trace["recovery_policy"] = (
         "cross-provider failover after actual provider/transport failure; at most two invalid-content attempts"
@@ -984,9 +984,9 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
                 job.provider = r.provider
                 job.model_name = r.model_name
                 job.response_preview = (
-                    "[private chat response]" if job.source == "fresh-chat" else canonical_output[: s.log_preview_chars]
+                    "[private chat response]" if job.source == "fresh-chat" or search_mode else canonical_output[: s.log_preview_chars]
                 )
-                job.response_payload = canonical_output if s.store_payloads else None
+                job.response_payload = canonical_output if s.store_payloads and not search_mode else None
                 job.result_type = (contract or {}).get("type") or "text"
                 job.result_schema_id = (contract or {}).get("schema_id")
                 job.result_validated = True

@@ -88,7 +88,7 @@ def deepseek_lookup(key,query,language=""):
             with client.stream("POST","https://api.deepseek.com/v1/tools/search",
                 headers={"Authorization":"Bearer "+key,"Accept":"application/json","Content-Type":"application/json"},
                 json={"query":query,"count":5,"need_content":False}) as response:
-                if response.status_code!=200:return {"status":"unavailable","results":[]}
+                if response.status_code!=200:return {"status":"unavailable","results":[],"billable":False}
                 chunks=bytearray()
                 for chunk in response.iter_bytes():
                     chunks.extend(chunk)
@@ -190,10 +190,14 @@ def plan_operation(prompt,context,operation):
     enough=enough or bool(profiles and not plan["purchase"] and not plan["explicit"] and not re.search(r"\b(?:aktualn\w*|dnes|nejnovejs\w*|cen\w*)\b",fold(prompt)))
     normalized=fold(prompt)
     search_only=pure or bool(re.search(r"\b(?:pouze|jen|jenom)\s+(?:odkazy|vysledky(?: hledani)?|seznam zdroju)\b",normalized))
+    if search_only and not pure:plan["wanted"]=True
     forbidden=bool(re.search(r"\b(?:nevyhledavej|bez internetu|bez vyhledavani|nehledej na webu|do not search)\b",normalized))
     wanted=bool(pure or (plan["wanted"] and (plan["explicit"] or not enough)))
     if not pure and (forbidden or not safe_context):wanted=False
-    return {"wanted":wanted,"query":plan["query"] if plan["safe"] and safe_context else "","search_only":search_only,"own":own,"profiles":profiles if isinstance(profiles,list) else []}
+    q=plan["query"] if plan["safe"] and safe_context else ""
+    if not pure:
+        q=re.split(r"\s+a\s+(?:řekni|rekni|vysvětli|vysvetli|zhodnoť|zhodnot|analyzuj|popiš|popis|porovnej)\b",q,maxsplit=1,flags=re.I)[0]
+    return {"wanted":wanted,"query":q,"search_only":search_only,"own":own,"profiles":profiles if isinstance(profiles,list) else []}
 
 def record_search(db,job,context,plan):
     from app.models import JobAttempt

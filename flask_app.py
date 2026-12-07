@@ -396,7 +396,7 @@ def response_for_job(job, output=None, result=None, billing=None):
         "provider_calls": int(trace.get("provider_calls") or 0),
     }
     if job.operation in search_tools.SEARCH_OPERATIONS:
-        response["search"]=getattr(job,"_fresh_search",None) or trace.get("search")
+        response["search"]=getattr(job,"_fresh_search",None) or trace.get("search") or {"status":"not_requested","calls":0,"provider":None,"cost_usd":0.0,"cost_known":True}
         response["public_search"]=getattr(job,"_fresh_public_search",None)
         response["cost"]["source"]="search_request_and_model_tariff_estimate"
     return response
@@ -914,6 +914,8 @@ def execute_payload_sync(payload: EngineRequest):
     """Shared synchronous Engine execution for /run and media compatibility endpoints."""
     if payload.operation in search_tools.SEARCH_OPERATIONS:
         return execute_search_sync(payload)
+    payload.context.pop("_engine_search_sync",None)
+    payload.context.pop("_engine_search_authorized",None)
     if payload.operation in {"image.understand", "image_understand"} and getattr(g, "connector", None):
         return json_error("Customer image-understanding billing is not enabled yet.", 501)
     with SessionLocal() as db:
@@ -1049,6 +1051,8 @@ def queue_job():
         return payload
     if payload.operation in search_tools.SEARCH_OPERATIONS:
         return json_error("Search operations currently require synchronous /v1/engine/run.",422)
+    payload.context.pop("_engine_search_sync",None)
+    payload.context.pop("_engine_search_authorized",None)
     if payload.operation in {"image.generate", "image_generation.generate", "image.understand", "image_understand"}:
         return json_error("Media operations currently require synchronous /v1/engine/run.", 422)
     with SessionLocal() as db:

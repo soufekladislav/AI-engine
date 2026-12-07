@@ -1,0 +1,25 @@
+name: Central search regression
+on:
+  pull_request:
+    paths:
+      - 'app/**'
+      - 'flask_app.py'
+      - 'tests/**'
+      - '.github/workflows/search-orchestration.yml'
+permissions:
+  contents: read
+jobs:
+  search:
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: sqlite:///./test-central-search.db
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt pytest
+      - run: python -m compileall -q app flask_app.py
+      - run: python -m pytest -q tests/test_search_orchestration.py
+      - run: python -m pytest -q tests/test_billing_v2.py
+      - run: python -m pytest -q tests/test_chat_usage_identity.py
