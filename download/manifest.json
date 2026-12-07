@@ -1,0 +1,23 @@
+{
+  "version": "0.8.2",
+  "archive": "fresh-ai-engine.zip",
+  "sha256": "28dbd00b87f4e83b612b807a68874c714d061c3194a2eabd84f90000ea7021db",
+  "kind": "source-overlay",
+  "source_commit": "5484c742f87a51776cd6b0fe6d274662ef33cb20",
+  "files": [
+    "flask_app.py",
+    "app/config.py",
+    "app/models.py",
+    "app/accounts.py",
+    "app/engine.py",
+    "app/cost_models.py",
+    "app/cost_accounting.py",
+    "app/search_tools.py",
+    "app/providers/messages.py",
+    "app/diagnostics.py",
+    "app/developer_api.py",
+    "app/chat_usage.py",
+    "developer_api.md",
+    "docs-search-deployment.md"
+  ]
+}
