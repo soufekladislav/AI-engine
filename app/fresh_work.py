@@ -1,0 +1,228 @@
+"""Fresh Key account inventory and Engine-owned work gateway.
+Uses verified existing identity bindings; no account provisioning or raw DB
+access. Ema owns authorization and execution of all Ema mutations.
+"""
+import json
+import re
+import uuid
+from urllib.parse import urlsplit
+from urllib.request import Request, build_opener, HTTPRedirectHandler
+from urllib.error import HTTPError
+from itsdangerous import URLSafeTimedSerializer, BadSignature
+from sqlalchemy import select
+from app.config import get_settings
+from app.models import FreshKeyIdentity, FreshKeyIdentityBinding, ExternalIdentity
+from app import fresh_account
+
+APPS = {"freshcrackers":"Fresh Crackers","ai-engine":"AI Engine","fresh-chat":"Fresh Chat",
+        "ema":"Ema","karel":"Karel","eda":"Eda","linda":"Linda","viki":"Viki","boban":"Boban"}
+READ = {"ema.projects.list", "ema.tasks.list", "freshcrackers.account.get", "freshcrackers.orders.list"}
+WRITE = {"ema.tasks.create", "ema.tasks.update", "ema.tasks.complete"}
+
+
+class WorkError(Exception):
+    def __init__(self,status,message):
+        super().__init__(message)
+        self.status=status
+
+
+def identity_for(db,account_id):
+    return db.scalar(select(FreshKeyIdentity).where(
+        FreshKeyIdentity.engine_account_id==account_id,
+        FreshKeyIdentity.active.is_(True), FreshKeyIdentity.email_verified.is_(True)))
+
+
+def bound_user(db,account_id,app):
+    identity=identity_for(db,account_id)
+    if not identity:
+        raise WorkError(403,"Fresh Key account is not linked")
+    rows=db.scalars(select(FreshKeyIdentityBinding).where(
+        FreshKeyIdentityBinding.identity_id==identity.id,
+        FreshKeyIdentityBinding.app_code==app)).all()
+    if len(rows)!=1:
+        raise WorkError(403,"No unique existing app account is linked")
+    return rows[0].external_user_id
+
+
+def central_user(db,account_id):
+    row=db.get(ExternalIdentity,account_id)
+    if not row or row.provider!="freshcrackers":
+        raise WorkError(403,"Fresh Crackers account is not linked")
+    return row.external_user_id
+
+
+def inventory(db,account_id,check_live=False,chat_session=False):
+    identity=identity_for(db,account_id)
+    bindings=db.scalars(select(FreshKeyIdentityBinding).where(
+        FreshKeyIdentityBinding.identity_id==identity.id)).all() if identity else []
+    codes={b.app_code for b in bindings}
+    if "chat" in codes:
+        codes.add("fresh-chat")
+    try:
+        central_user(db,account_id)
+        codes.add("freshcrackers")
+    except WorkError:
+        pass
+    codes.add("ai-engine")
+    if chat_session:
+        codes.add("fresh-chat")
+    rows=[]
+    for code,label in APPS.items():
+        state="linked" if code in codes else "not_linked"
+        if code=="ai-engine" or (code=="fresh-chat" and chat_session):
+            state="active"
+        if check_live and code=="ema" and code in codes:
+            try:
+                resolve_ema(db,account_id)
+                state="active"
+            except WorkError as exc:
+                state="unavailable" if exc.status>=500 else "inactive"
+        rows.append(dict(code=code,label=label,state=state))
+    return rows
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs):
+        return None
+
+
+def post_ema(path,body):
+    cfg=get_settings()
+    origin=cfg.fresh_key_ema_origin
+    secret=cfg.fresh_key_ema_service_secret
+    parsed=urlsplit(origin)
+    if (not cfg.fresh_key_work_enabled or len(secret)<32 or parsed.scheme!="https"
+        or not parsed.hostname or parsed.username or parsed.password or parsed.path
+        or parsed.query or parsed.fragment or origin!="https://"+parsed.netloc):
+        raise WorkError(503,"Ema work connector is unavailable")
+    if path not in ("/v1/fresh-key/account","/v1/fresh-key/work"):
+        raise WorkError(400,"Unknown operation")
+    req=Request(origin+path,data=json.dumps(body,ensure_ascii=False).encode(),
+        headers={"Authorization":"Bearer "+secret,"Content-Type":"application/json","Accept":"application/json"},method="POST")
+    try:
+        with build_opener(NoRedirect()).open(req,timeout=10) as res:
+            raw=res.read(512001)
+        if len(raw)>512000:
+            raise WorkError(502,"Application response exceeded limit")
+        result=json.loads(raw)
+        if not isinstance(result,dict) or result.get("ok") is not True:
+            raise WorkError(502,"Application did not confirm the result")
+        return result
+    except HTTPError as exc:
+        status=exc.code if exc.code in (400,403,409) else 502
+        raise WorkError(status,"Ema rejected the request" if status<500 else "Ema result is unconfirmed") from None
+    except WorkError:
+        raise
+    except Exception:
+        raise WorkError(503,"Ema is unavailable; do not retry an uncertain write automatically") from None
+
+
+def resolve_ema(db,account_id):
+    uid=bound_user(db,account_id,"ema")
+    state=post_ema("/v1/fresh-key/account",{"external_user_id":uid})
+    if state.get("registered") is not True:
+        raise WorkError(403,"Ema account is not registered or active")
+    return uid
+
+
+def read(db,account_id,operation,args):
+    if operation not in READ or not isinstance(args,dict):
+        raise WorkError(400,"Unknown read operation")
+    if operation.startswith("ema."):
+        if set(args)-{"organization_id","project_id","offset"}:
+            raise WorkError(400,"Invalid read arguments")
+        uid=resolve_ema(db,account_id)
+        return post_ema("/v1/fresh-key/work",dict(external_user_id=uid,operation=operation[4:],arguments=args))
+    if args:
+        raise WorkError(400,"Fresh Account read takes no arguments")
+    if not fresh_account.configured():
+        raise WorkError(503,"Fresh Account is unavailable")
+    uid=central_user(db,account_id)
+    try:
+        if operation=="freshcrackers.orders.list":
+            data=fresh_account.orders(uid)
+            orders=data.get("orders")
+            if not isinstance(orders,list):
+                raise ValueError()
+            fields={"id","order_id","number","status","total","amount","currency","date_created","created_at","date","product_name"}
+            return dict(ok=True,items=[{k:v for k,v in x.items() if k in fields and isinstance(v,(str,int,float,bool,type(None)))}
+                for x in orders[:50] if isinstance(x,dict)],truncated=len(orders)>50)
+        data=fresh_account.profile(uid)
+        if not isinstance(data,dict):
+            raise ValueError()
+        fields={"user_id","email","display_name","name","verified"}
+        return dict(ok=True,profile={k:v for k,v in data.items() if k in fields and isinstance(v,(str,int,float,bool,type(None)))})
+    except Exception:
+        raise WorkError(503,"Fresh Account response unavailable") from None
+
+
+def serializer():
+    cfg=get_settings()
+    if not cfg.fresh_key_work_enabled or len(cfg.fresh_key_approval_secret)<32:
+        raise WorkError(503,"Work approval is disabled")
+    return URLSafeTimedSerializer(cfg.fresh_key_approval_secret,salt="fresh-work-v1")
+
+
+def normalize_args(operation,args):
+    if operation not in WRITE or not isinstance(args,dict):
+        raise WorkError(400,"Unknown write operation")
+    allowed={"ema.tasks.create":{"organization_id","project_id","title","description","due_date"},
+             "ema.tasks.update":{"task_id","project_id","title","description","due_date"},
+             "ema.tasks.complete":{"task_id"}}[operation]
+    if set(args)-allowed:
+        raise WorkError(400,"Invalid work fields")
+    if operation=="ema.tasks.create" and not {"organization_id","title"}.issubset(args):
+        raise WorkError(400,"Organization and title are required")
+    if operation!="ema.tasks.create" and "task_id" not in args:
+        raise WorkError(400,"Task ID is required")
+    out={}
+    for key,value in args.items():
+        if key in {"organization_id","project_id","task_id"}:
+            if key=="project_id" and value is None:
+                out[key]=None
+            elif type(value) is int and 0<value<=2147483647:
+                out[key]=value
+            else:
+                raise WorkError(400,"Invalid record ID")
+        elif key=="title":
+            if not isinstance(value,str) or not value.strip() or len(value)>240:
+                raise WorkError(400,"Invalid task title")
+            out[key]=value.strip()
+        elif key=="description":
+            if not isinstance(value,str) or len(value)>5000:
+                raise WorkError(400,"Invalid description")
+            out[key]=value
+        elif key=="due_date":
+            if value is not None and (not isinstance(value,str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}",value)):
+                raise WorkError(400,"Invalid date")
+            out[key]=value
+    return out
+
+
+def propose(db,account_id,chat_actor,operation,args,request_id):
+    args=normalize_args(operation,args)
+    try:
+        rid=str(uuid.UUID(str(request_id)))
+    except (ValueError,TypeError):
+        raise WorkError(400,"UUID request ID is required") from None
+    uid=resolve_ema(db,account_id)
+    token=serializer().dumps(dict(account=account_id,actor=chat_actor,uid=uid,operation=operation,args=args,request_id=rid))
+    return dict(ok=True,status="awaiting_approval",operation=operation,arguments=args,request_id=rid,approval_token=token)
+
+
+def approve(db,account_id,chat_actor,token):
+    if not isinstance(token,str) or len(token)>32000:
+        raise WorkError(400,"Invalid approval")
+    try:
+        data=serializer().loads(token,max_age=600)
+    except BadSignature:
+        raise WorkError(403,"Approval is invalid or expired") from None
+    if not isinstance(data,dict) or data.get("account")!=account_id or data.get("actor")!=chat_actor:
+        raise WorkError(403,"Approval belongs to another user")
+    uid=resolve_ema(db,account_id)
+    if uid!=data.get("uid"):
+        raise WorkError(403,"Application account changed")
+    op=data.get("operation")
+    args=normalize_args(op,data.get("args"))
+    return post_ema("/v1/fresh-key/work",dict(external_user_id=uid,operation=op[4:],arguments=args,
+        request_id=data["request_id"],approved=True))

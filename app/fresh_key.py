@@ -2547,8 +2547,10 @@ def account_fresh_key():
         connections = list_project_connections(db, identity.id, selected_id) if selected_id else []
         members = list_project_members(db, identity.id, selected_id) if selected_id else []
         selected_link = next((p for p in links if p["id"] == selected_id), None)
+        from app.fresh_work import inventory
         return render_template(
             "account_fresh_key.html", account=account, identity=identity, links=links, projects=links,
+            my_apps=inventory(db,account.id),
             local_projects=local_projects, unlinked_local_projects=unlinked, merge_suggestions=merge_suggestions(db, identity.id),
             selected_link_id=selected_id, selected_local_id=selected_local_id, selected_project_id=selected_id,
             selected_link=selected_link, selected_project=selected_link, connections=connections, members=members,

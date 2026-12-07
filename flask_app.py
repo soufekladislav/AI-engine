@@ -43,7 +43,7 @@ from app.admin_customers import initialize_trash, audit, trash_account, purge_tr
 from app.account_finance import account_finance, accounts_finance_overview
 from app.fx_cnb import refresh_cnb_fx, fx_status
 from app.chat_usage import accept_chat_identity, chat_user_summary, sync_chat_users, account_usage_report
-from app import chat_billing
+from app import chat_billing, fresh_work
 from app.cost_models import JobSettlementRecord
 from app.accounts import authenticate, create_account, create_connector, rotate_connector, delete_connector, find_connector, balance, create_order, mark_order_paid, bind_job, credit_price_czk, credit_setting, credits_per_usd, verification_token, verify_email_token, is_verified, password_reset_token, reset_password, manually_verify_account
 from app.database_admin import test_connection, migrate_current, save_env_database
@@ -2248,6 +2248,50 @@ def admin_accounts_orders():
         app.logger.exception('Admin orders sync failed')
         return render_template('admin_account_orders.html',orders=[],page=page,has_more=False,
             error='Objednávky se nyní nepodařilo načíst z e-shopu. Stav objednávek zde neměň.',source=''),503
+
+
+@app.post('/v1/internal/chat/apps')
+@require_api_key
+def internal_chat_apps():
+    if not getattr(g,'trusted_chat',False):
+        return json_error('Dedicated Chat service key required',403)
+    body=request.get_json(silent=True) or {}
+    if not isinstance(body,dict):
+        return json_error('Invalid request',400)
+    with SessionLocal() as db:
+        try:
+            account=chat_billing.resolve_account(db,body.get('chat_identity'))
+            return jsonify(ok=True,apps=fresh_work.inventory(db,account.id,check_live=True,chat_session=True))
+        except chat_billing.ChatBillingError as exc:
+            return json_error(str(exc),exc.status)
+
+
+@app.post('/v1/internal/chat/work/<action>')
+@require_api_key
+def internal_chat_work(action):
+    if not getattr(g,'trusted_chat',False):
+        return json_error('Dedicated Chat service key required',403)
+    if not settings.fresh_key_work_enabled:
+        return json_error('Fresh work is disabled',503)
+    body=request.get_json(silent=True) or {}
+    if not isinstance(body,dict):
+        return json_error('Invalid request',400)
+    with SessionLocal() as db:
+        try:
+            identity=body.get('chat_identity')
+            account=chat_billing.resolve_account(db,identity)
+            actor=identity.get('chat_user_id')
+            if action=='read':
+                return jsonify(fresh_work.read(db,account.id,body.get('operation'),body.get('arguments',{})))
+            if action=='propose':
+                return jsonify(fresh_work.propose(db,account.id,actor,body.get('operation'),body.get('arguments'),body.get('request_id')))
+            if action=='approve':
+                # Only a trusted Chat backend may forward explicit user approval.
+                # This endpoint is not exposed as a model-callable tool.
+                return jsonify(fresh_work.approve(db,account.id,actor,body.get('approval_token')))
+            return json_error('Unknown work action',404)
+        except (chat_billing.ChatBillingError,fresh_work.WorkError) as exc:
+            return json_error(str(exc),exc.status)
 
 
 @app.post('/v1/internal/chat/billing')
