@@ -1,0 +1,11 @@
+# Fresh AI Engine 0.8.2 – source overlay
+Back up the deployed files, .env and database; compare the deployed baseline (including any manually applied 0.8.1 billing patch) with this source. Overlay contains the reviewed affected files and the existing chat-usage helper, no .env, virtualenv, database or hosting configuration. Requires the existing Engine 0.8.x application and requirements. Existing 0.8.1 accounting overlay changes are integrated. The normal create_all initialization creates missing additive cost tables; no destructive migration. Before enabling search, verify normal model API, customer billing and admin usage on staging. Set in Engine .env (do not replace file):
+```ini
+SEARCH_ENABLED=true
+SEARCH_PROVIDER=deepseek
+DEEPSEEK_SEARCH_API_KEY=YOUR_KEY
+SEARCH_BRAVE_ENABLED=false
+SEARCH_AUTO_MAX_COST_USD=0.05
+SEARCH_CUSTOMER_CONNECTORS=
+```
+For Advisor/customer search, add approved existing connector UUIDs (comma-separated) to SEARCH_CUSTOMER_CONNECTORS. Dedicated trusted Chat key is automatically authorized; other generic internal keys are not authorized. Keep Brave off. Restart Passenger. Verify /v1/health search.contract=1 and enabled=true. Then deploy Chat 0.6.3, enable standalone/Advisor search in its existing registry, and enable the site switch. Real provider calls have not been performed in CI; test synthetic public queries, check source quality, budget, credits and privacy/retention rights. No provider credentials in Chat. Rollback: disable search first, restore backed-up source if needed; retain additive accounting tables and historical data. Automatic search routing initially deterministic, not a fully semantic planner. DeepSeek standalone results lack structured product image/price/stock.
