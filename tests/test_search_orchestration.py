@@ -129,3 +129,14 @@ def test_combined_job_uses_existing_model_path(monkeypatch):
         with api.SessionLocal() as db:
             attempts=db.scalars(select(JobAttempt).where(JobAttempt.job_id==data["job_id"])).all()
             assert len(attempts)==2
+
+def test_exact_public_domain_not_unrelated_brand():
+    prompt="Tak už umíš vyhledávat na internetu? Najdi mi informace o projektu [www.adrenalinerace.eu](http://www.adrenalinerace.eu/)"
+    p=s.plan_operation(prompt,{},"chat.auto")
+    assert p["wanted"] and p["target_domain"]=="adrenalinerace.eu"
+    assert p["query"].startswith("adrenalinerace.eu ")
+    assert s.matches_domain("https://www.adrenalinerace.eu/clanek",p["target_domain"])
+    assert not s.matches_domain("https://adrenalinerace.eu.example.org/",p["target_domain"])
+    assert not s.matches_domain("https://www.mmdecin.cz/",p["target_domain"])
+    for q in ["Najdi https://example.com/private/path","Najdi https://example.com/?token=secret","Najdi https://user:pass@example.com/","Najdi uživatele user@example.com","Najdi http://localhost/"]:
+        assert not s.plan_operation(q,{},"chat.auto")["query"],q
