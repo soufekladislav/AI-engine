@@ -869,6 +869,8 @@ def customer_required_reserve(db, payload):
     """
     if not getattr(g, "connector", None):
         return 0.0
+    if payload.max_cost_usd is not None:
+        return round(float(payload.max_cost_usd) * credits_per_usd(db), 6)
     if payload.operation in {"image.generate", "image_generation.generate"}:
         try:
             params = image_generation_request_parameters(payload.input_data or {}, payload.quality)
@@ -941,7 +943,13 @@ def execute_payload_sync(payload: EngineRequest):
         job = create_job(db, payload)
         if getattr(g, "connector", None):
             connector = db.get(Connector, g.connector["id"])
-            bind_job(db, job.id, connector, reserve)
+            try:
+                bind_job(db, job.id, connector, reserve)
+            except ValueError:
+                db.rollback()
+                db.delete(db.get(Job, job.id))
+                db.commit()
+                return json_error("Insufficient credits after concurrent reservation", 402)
         try:
             job = execute_job(db, job)
         except Exception as exc:
@@ -985,7 +993,8 @@ def execute_search_sync(payload):
     cap=float(settings.search_auto_max_cost_usd)
     if not math.isfinite(cap) or not 0<cap<=5:return json_error("Search budget configuration invalid",503)
     limit=float(payload.max_cost_usd) if payload.max_cost_usd is not None else (config[2] if payload.operation=="search.web" else cap)
-    if not math.isfinite(limit) or limit<=0 or limit>cap:return json_error("Invalid search budget",422)
+    if not math.isfinite(limit) or limit<=0:return json_error("Invalid search budget",422)
+    limit=min(limit,cap)
     if payload.operation=="search.web" and limit<config[2]:return json_error("Insufficient search budget",402)
     payload.max_cost_usd=limit
     payload.context["_engine_search_sync"]=True
@@ -1077,7 +1086,13 @@ def queue_job():
         job = create_job(db, payload)
         if getattr(g, "connector", None):
             connector = db.get(Connector, g.connector["id"])
-            bind_job(db, job.id, connector, reserve)
+            try:
+                bind_job(db, job.id, connector, reserve)
+            except ValueError:
+                db.rollback()
+                db.delete(db.get(Job, job.id))
+                db.commit()
+                return json_error("Insufficient credits after concurrent reservation", 402)
         return jsonify({"job_id": job.id, "status": job.status}), 201
 
 
@@ -1210,6 +1225,49 @@ def admin_costs():
         return render_template("costs.html", **cost_report(
             db, period, source, project, user_id, provider, status, date_from, date_to
         ))
+
+
+@app.get("/admin/economics-v2")
+@require_admin
+def admin_economics_v2():
+    from app.cost_accounting import finance_summary
+    with SessionLocal() as db:
+        return jsonify(finance_summary(db, limit=request.args.get("limit", 100)))
+
+
+@app.post("/admin/media-tariff")
+@require_admin
+def admin_media_tariff_v2():
+    """Configure a priced image-understanding model; use trusted admin session only."""
+    payload = request.get_json(silent=True) or request.form
+    provider = str(payload.get("provider") or "").strip().lower()
+    model = str(payload.get("model") or "").strip()
+    if provider not in {"openai", "anthropic", "gemini", "deepseek"} or not model or len(model) > 60:
+        return json_error("Invalid provider or model", 422)
+    try:
+        inp = float(payload["input_usd_per_million"])
+        out = float(payload["output_usd_per_million"])
+    except (TypeError, ValueError, KeyError):
+        return json_error("Invalid price fields", 422)
+    import math
+    if not all(math.isfinite(x) and x >= 0 for x in (inp, out)) or inp + out <= 0:
+        return json_error("Tariff must have a finite, positive input or output price", 422)
+    from app.cost_accounting import _snapshot
+    with SessionLocal() as db:
+        key = f"media_tariff:{provider}:{model}"
+        if len(key) > 100:
+            return json_error("Tariff key too long", 422)
+        tariff = {"input_usd_per_million": inp, "output_usd_per_million": out}
+        version = _snapshot(db, provider, model, "vision", tariff, "operator_configured")
+        row = db.get(RuntimeSetting, key)
+        if row is None:
+            row = RuntimeSetting(key=key, value=json.dumps(tariff))
+            db.add(row)
+        else:
+            row.value = json.dumps(tariff)
+        version_id = version.id
+        db.commit()
+    return jsonify({"ok": True, "version_id": version_id})
 
 
 @app.get("/admin/jobs")
@@ -1410,6 +1468,8 @@ def admin_update_model(model_id: int):
     with SessionLocal() as db:
         row = db.get(ModelRoute, model_id)
         if row:
+            from app.cost_accounting import snapshot_route_price
+            snapshot_route_price(db, row)
             row.enabled = request.form.get("enabled") == "on"
             row.quality = max(1, min(5, int(request.form.get("quality", row.quality))))
             row.priority = int(request.form.get("priority", row.priority))
@@ -1429,6 +1489,7 @@ def admin_update_model(model_id: int):
                     return redirect("/admin/models", code=303)
             else:
                 row.routing_profile_json = None
+            snapshot_route_price(db, row)
             db.commit()
     return redirect("/admin/models", code=303)
 

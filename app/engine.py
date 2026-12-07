@@ -545,7 +545,9 @@ def _execute_media_job(db, job: Job, prompt: str, context: dict, contract: dict 
             attempt.latency_ms = latency
             attempt.input_tokens = input_tokens
             attempt.output_tokens = output_tokens
-            attempt.estimated_cost_usd = 0.0
+            from app.cost_accounting import media_usage_cost
+            vision_cost = media_usage_cost(db, "openai", str(result.get("model") or model or "vision-default"), input_tokens, output_tokens)
+            attempt.estimated_cost_usd = float(vision_cost or 0.0)
             job.status = "completed"
             job.selected_route_code = route_code
             job.provider = "openai"
@@ -557,7 +559,9 @@ def _execute_media_job(db, job: Job, prompt: str, context: dict, contract: dict 
             job.result_validated = True
             job.input_tokens = input_tokens
             job.output_tokens = output_tokens
-            job.estimated_cost_usd = 0.0
+            job.estimated_cost_usd = float(vision_cost or 0.0)
+            trace["vision_cost_source"] = ("provider_usage_configured_tariff" if vision_cost is not None
+                                          else "unknown_vision_tariff_or_usage")
             job.latency_ms = latency
             job.finished_at = utcnow()
             trace.update({"selected_route": route_code, "selected_model": job.model_name, "result_type": "text", "provider_calls": 1})
@@ -769,9 +773,12 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
         context["public_search"]=public
         job._fresh_public_search=public
         job._fresh_search=search_tools.summary(search_state)
-        if plan["search_only"] and (job.operation=="search.web" or search_state["status"]=="ok"):
+        if plan["search_only"]:
             success=search_state["status"] in ("ok","empty")
-            output=_payload_text(public) if job.operation=="search.web" else "\n".join("- [[lookup:"+r["lookup_id"]+"]]" for r in public["results"])
+            output=_payload_text(public) if job.operation=="search.web" else ("\n".join("- [[lookup:"+r["lookup_id"]+"]]" for r in public["results"]) or "Nebyly nalezeny použitelné výsledky.")
+            if job.operation=="chat.auto" and not success:
+                output="Internetové vyhledávání nebylo dostupné nebo povolené."
+                success=True
             decision=db.get(RoutingDecision,job.id)
             trace=_load_json(decision.trace_json,{})
             trace.update(search=job._fresh_search,execution_mode="search-only",provider_calls=search_state["calls"],fallback_used=False)
@@ -906,19 +913,16 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
             })
             continue
 
-        if search_mode:
+        if job.max_cost_usd is not None:
             from app.cost_accounting import conservative_preflight_estimate
-            ceiling=conservative_preflight_estimate(r,prompt,context,job.max_output_tokens)
-            if job.max_cost_usd is not None and (ceiling is None or total_cost+ceiling>job.max_cost_usd):
-                last_errors.append("combined_budget_exceeded")
-                continue
-        if actual_provider_calls > 0 and job.max_cost_usd is not None:
-            projected = total_cost + float(selected.estimated_cost_usd or 0.0)
-            if projected > float(job.max_cost_usd):
-                last_errors.append("recovery_budget_exceeded")
+            ceiling = conservative_preflight_estimate(r, prompt, context, job.max_output_tokens)
+            projected = total_cost + ceiling if ceiling is not None else None
+            if projected is None or projected > float(job.max_cost_usd):
+                last_errors.append("preflight_budget_exceeded_or_unknown_tariff")
                 attempts_trace.append({
                     "route": r.code, "provider": r.provider, "model": r.model_name,
-                    "status": "budget_skipped", "projected_cost_usd": round(projected, 8),
+                    "status": "budget_skipped", "projected_cost_usd": (round(projected, 8) if projected is not None else None),
+                    "cost_estimate_policy": "conservative, not invoice-guaranteed",
                 })
                 continue
 
@@ -938,10 +942,9 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
 
         attempt = JobAttempt(job_id=job.id, route_code=r.code, provider=r.provider, model_name=r.model_name)
         db.add(attempt)
-        if search_mode:
-            db.flush()
-            from app.cost_accounting import snapshot_attempt_start
-            snapshot_attempt_start(db,attempt,r)
+        db.flush()
+        from app.cost_accounting import snapshot_attempt_start
+        snapshot_attempt_start(db, attempt, r)
         db.commit()
         started = time.perf_counter()
         actual_provider_calls += 1

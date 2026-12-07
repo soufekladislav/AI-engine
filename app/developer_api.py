@@ -15,7 +15,7 @@ def build_openapi():
     bearer = [{"bearerAuth": []}]
     return {
       "openapi": "3.1.0",
-      "info": {"title": "Fresh AI Engine – Developer API", "version": "0.8.0-docs.1",
+      "info": {"title": "Fresh AI Engine – Developer API", "version": "0.8.2",
                "description": "Actual endpoints audited against flask_app.py; no new AI capabilities implied."},
       "servers": [{"url": "https://aiengine.freshcrackers.cz"}],
       "components": {"securitySchemes": {"bearerAuth": {"type":"http", "scheme":"bearer"}}, "schemas": schemas},

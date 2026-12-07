@@ -126,33 +126,12 @@ def mark_order_paid(db,row,reference='admin'):
     db.commit(); return row
 
 def bind_job(db,job_id,connector,reserve_credits=0.0):
-    if db.get(JobBilling,job_id): return
-    reserve=max(0.0,round(float(reserve_credits or 0),6))
-    if reserve>0 and balance(db,connector.account_id)+1e-9 < reserve: raise ValueError('Insufficient credits')
-    db.add(JobBilling(job_id=job_id,account_id=connector.account_id,connector_id=connector.id,reserved_credits=reserve))
-    if reserve>0: db.add(CreditLedger(account_id=connector.account_id,delta_credits=-reserve,entry_type='reserve',reference=job_id,note='Rezervace pro AI požadavek'))
-    db.commit()
+    from app.cost_accounting import atomic_bind_job
+    return atomic_bind_job(db, job_id, connector, reserve_credits)
 
 def settle_job(db,job):
-    bill=db.get(JobBilling,job.id)
-    if not bill: return
-    reserve=float(bill.reserved_credits or 0)
-    if bill.credits_charged>0 or (reserve==0 and job.status not in {'completed','failed','cancelled'}): return
-    actual=round(float(job.estimated_cost_usd or 0)*credits_per_usd(db),6) if job.status=='completed' else 0.0
-    bill.cost_usd=float(job.estimated_cost_usd or 0) if job.status=='completed' else 0.0
-    bill.credits_charged=actual
-    # Historical price snapshots must not be rewritten by subsequent admin tariff changes.
-    if job.status == 'completed' and bill.credit_unit_price_czk is None:
-        bill.credit_unit_price_czk = credit_price_czk(db)
-        rate = credit_setting(db, 'usd_czk_reporting_rate', 0.0)
-        bill.usd_czk_rate = rate if rate > 0 else None
-        route = db.scalar(select(ModelRoute).where(ModelRoute.code == job.selected_route_code)) if job.selected_route_code else None
-        if route:
-            bill.input_price_usd_per_million = float(route.input_usd_per_million)
-            bill.output_price_usd_per_million = float(route.output_usd_per_million)
-    delta=round(reserve-actual,6)
-    if delta!=0: db.add(CreditLedger(account_id=bill.account_id,delta_credits=delta,entry_type='settlement',reference=job.id,note='Vyrovnání rezervace AI požadavku'))
-    db.commit()
+    from app.cost_accounting import atomic_settle_job
+    return atomic_settle_job(db, job)
 
 def charge_job(db,job):
     settle_job(db,job)
