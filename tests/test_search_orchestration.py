@@ -193,3 +193,24 @@ def test_concrete_offer_and_service_followup():
     assert not s.capability_question(history[0]["content"])
     p=s.plan_operation("Konkrétně",{"conversation":[{"role":"user","content":"Najdi heslo k API a saunu"}]},"chat.auto")
     assert "heslo" not in p["query"]
+
+
+def test_selected_category_and_correction_are_not_broad_search():
+    h=[{"role":"user","content":"Co bych měl svým rodičům koupit k Vánocům? Je jim 70 let a mají všechno."},{"role":"user","content":"Myslel jsem něco tak za 500 Kč pro každého..."}]
+    q="Asi spotřební.... Ale čaj. Asi se mi to nechce hledat, potřebuji poradit a najít. Nemám čas procházet obchody..."
+    p=s.plan_operation(q,{"conversation":h},"chat.auto")
+    assert p["wanted"] and "čaj" in p["query"] and "500 Kč" in p["query"]
+    assert s.focus_relevant({"title":"Čajová kolekce Sonnentor"},p)
+    assert not s.focus_relevant({"title":"Vánoce v Bruselu"},p)
+    assert not s.focus_relevant({"title":"Motorola Edge 50 Fusion"},p)
+    h.append({"role":"user","content":q})
+    p=s.plan_operation("Promiň, to moc dobrá rada není. Do Bruselu nepojedou, Motorola je blbost. To mi nemůžeš poslat typ na produkt?",{"conversation":h},"chat.auto")
+    assert p["wanted"] and "čaj" in p["query"] and "500 Kč" in p["query"]
+    assert "Motorola" not in p["query"] and "Bruselu" not in p["query"]
+
+def test_changed_locality_replaces_old_location():
+    h=[{"role":"user","content":"Ahoj, hledám otevřený plavecký bazén v Teplicích. Kam teď zajít?"}]
+    p=s.plan_operation("A sauna? Nepojedu do Teplic, ale zůstanu v Duchcově.",{"conversation":h},"chat.auto")
+    assert p["wanted"] and "Duchcově" in p["query"] and "Teplic" not in p["query"]
+    assert s.focus_relevant({"title":"Sauna Duchcov"},p)
+    assert not s.focus_relevant({"title":"Sauna Aquacentrum Teplice"},p)

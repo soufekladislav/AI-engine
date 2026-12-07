@@ -19,7 +19,7 @@ from app.provider_guard import all_provider_guards
 from app.admin_alerts import list_admin_alerts
 from app.fresh_key import provider_status
 
-VERSION = '0.8.5'
+VERSION = '0.8.6'
 EXTS = {'.py', '.html', '.css', '.js', '.json', '.md', '.txt', '.ini'}
 EXCLUDED = {'.env', '.db', '.sqlite', '.sqlite3', 'stderr.log', 'stdout.log', '.htaccess'}
 MAX_FILE = 300_000

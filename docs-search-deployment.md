@@ -18,3 +18,6 @@ Exact identified websites may be read directly through the Engine's bounded publ
 
 
 0.8.5: natural public discovery and bounded user-only contextual refinements for local services and concrete offers. A local article is not sufficient local service evidence. No extra model call, no automatic retry, no change to connector permissions/billing. Historical turns are filtered for sensitive data, limited to a recent public search anchor and related refinements. Still a bounded heuristic, not a general semantic planner. Deploy together with Chat 0.6.6; run real Advisor and Chat acceptance after CI.
+
+
+0.8.6: explicit category selection and location replacement, focused public query with existing budget, correction of previous bad results. Filter candidate evidence on selected category/location before synthesis; provider cost still recorded. No multi-search or new model call. Bounded Czech language rules; live acceptance still required.
