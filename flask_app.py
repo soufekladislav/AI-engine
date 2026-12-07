@@ -977,8 +977,11 @@ def execute_search_sync(payload):
     connector_info=getattr(g,"connector",None)
     trusted=bool(getattr(g,"trusted_chat",False))
     allowed_ids={x.strip() for x in settings.search_customer_connectors.split(",") if x.strip()}
-    if not trusted and (not connector_info or connector_info["id"] not in allowed_ids):
+    authorized=trusted or bool(connector_info and ("*" in allowed_ids or connector_info["id"] in allowed_ids))
+    if not authorized and (payload.operation=="search.web" or not connector_info):
         return json_error("Search capability not authorized for this connector",403)
+    # A billed Advisor can still answer model-only when internet is not allowed.
+    # Never run an external lookup for a connector without central authorization.
     try:
         rid=str(uuid.UUID(str(payload.input_data.get("request_id") or payload.context.get("chat_request_id") or "")))
     except (ValueError,TypeError,AttributeError):
@@ -998,7 +1001,7 @@ def execute_search_sync(payload):
     if payload.operation=="search.web" and limit<config[2]:return json_error("Insufficient search budget",402)
     payload.max_cost_usd=limit
     payload.context["_engine_search_sync"]=True
-    payload.context["_engine_search_authorized"]=True
+    payload.context["_engine_search_authorized"]=authorized
     payload.input_data={"web_search":True} if payload.operation=="chat.auto" else {}
     if not trusted:
         for field in ("memory_candidates","memory_operation","_chat_memory_verified","chat_identity"):
