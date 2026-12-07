@@ -21,7 +21,7 @@ def build_openapi():
       "components": {"securitySchemes": {"bearerAuth": {"type":"http", "scheme":"bearer"}}, "schemas": schemas},
       "paths": {
         "/v1/health": {"get": {"summary":"Service health (public)", "responses":{"200":{"description":"Health payload"}}}},
-        "/v1/engine/run": {"post": {"security":bearer,"summary":"Synchronous AI execution", "requestBody":_body(), "responses":_responses()}},
+        "/v1/engine/run": {"post": {"security":bearer,"summary":"Synchronous AI execution (including opt-in search.web / chat.auto)", "requestBody":_body(), "responses":_responses()}},
         "/v1/engine/jobs": {"post": {"security":bearer,"summary":"Queue asynchronous text job", "requestBody":_body(), "responses":{"201":{"description":"Returns job_id and queued status"}, "401":{"description":"Missing or invalid API key"},"402":{"description":"Insufficient credits"},"422":{"description":"Validation error"}}}},
         "/v1/engine/jobs/{job_id}": {"get": {"security":bearer, "summary":"Get job state and result", "parameters":[{"name":"job_id","in":"path","required":True,"schema":{"type":"string"}}],"responses":{"200":{"description":"Job detail","content":{"application/json":{"schema":{"$ref":"#/components/schemas/EngineResponse"}}}},"404":{"description":"Job not found"}}}},
         "/v1/engine/route": {"post":{"security":bearer,"summary":"Routing decision only", "responses":{"200":{"description":"Model routing output"}}}},

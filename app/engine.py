@@ -13,6 +13,7 @@ from app.providers import build_providers
 from app.router import route_candidates
 from app.schemas import EngineRequest
 from app.local_memory import local_answer
+from app import search_tools
 from app.output_contracts import (
     contract_public_metadata,
     resolve_contract,
@@ -50,10 +51,10 @@ def _declared_contract(req: EngineRequest) -> dict | None:
     return req.output_contract.model_dump(by_alias=True, exclude_none=True)
 
 
-def create_job(db, req: EngineRequest) -> Job:
+def create_job(db, req: EngineRequest, job_id=None) -> Job:
     s = get_settings()
     prompt_hash = hashlib.sha256(req.prompt.encode("utf-8")).hexdigest()
-    preview = "[private chat request]" if req.source == "fresh-chat" else req.prompt[: s.log_preview_chars]
+    preview = "[private chat request]" if req.source == "fresh-chat" or req.operation in search_tools.SEARCH_OPERATIONS else req.prompt[: s.log_preview_chars]
     media_op = _media_operation(req.operation)
     if media_op == "image.generate":
         # Operation has precedence over a legacy/general task_type. This is the
@@ -84,7 +85,7 @@ def create_job(db, req: EngineRequest) -> Job:
     contract_meta = contract_public_metadata(contract)
 
     job = Job(
-        status="queued",
+        status="claimed" if job_id and req.operation in search_tools.SEARCH_OPERATIONS else "queued",
         source=req.source,
         project_id=req.project_id,
         user_id=req.user_id,
@@ -110,6 +111,7 @@ def create_job(db, req: EngineRequest) -> Job:
         job.context_payload = _payload_text(req.context)
         job.input_data_payload = _payload_text(req.input_data) if req.input_data else None
         job.output_contract_payload = _payload_text(contract) if contract else None
+    if job_id:job.id=job_id
     db.add(job)
     db.flush()
     db.add(
@@ -156,6 +158,13 @@ def _record_contract_trace(trace: dict, contract: dict | None, **extra) -> None:
     trace["output_contract"] = block
 
 
+def settle_execution(db,job):
+    if job.operation in search_tools.SEARCH_OPERATIONS:
+        from app.cost_accounting import atomic_settle_job
+        return atomic_settle_job(db,job)
+    from app.accounts import settle_job
+    return settle_job(db,job)
+
 def fail_job_safely(db, job: Job, category: str, exc: Exception | None = None, trace_extra: dict | None = None) -> Job:
     """Convert an unexpected internal execution error into a normal failed job.
 
@@ -195,8 +204,7 @@ def fail_job_safely(db, job: Job, category: str, exc: Exception | None = None, t
             pass
         return job
     try:
-        from app.accounts import settle_job
-        settle_job(db, job)
+        settle_execution(db,job)
     except Exception:
         try:
             db.rollback()
@@ -689,6 +697,9 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
     s = get_settings()
     prompt = job.prompt_payload or ""
     context, contract = _provider_context(job)
+    search_mode=job.operation in search_tools.SEARCH_OPERATIONS
+    if search_mode and (job.status!="claimed" or not context.get("_engine_search_sync")):
+        return fail_job_safely(db,job,"search_requires_authorized_sync")
     job.status = "running"
     job.started_at = utcnow()
     job.error = None
@@ -700,6 +711,7 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
     local = (
         local_answer(prompt, context)
         if job.source == "fresh-chat"
+        and job.operation!="search.web"
         and context.get("_chat_memory_verified") is True
         and force_route_code is None
         and (not contract or contract.get("type") == "text")
@@ -740,18 +752,51 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
         _clear_transient_payloads(job, s.store_payloads)
         db.commit()
         try:
-            from app.accounts import charge_job
-            charge_job(db, job)
+            settle_execution(db,job)
         except Exception:
             pass
         job._fresh_output = output
         job._fresh_result = output
         return job
 
+    search_state=None
+    search_cost=0.0
+    if search_mode:
+        plan=search_tools.plan_operation(prompt,context,job.operation)
+        search_state=search_tools.record_search(db,job,context,plan)
+        search_cost=float(search_state["cost_usd"])
+        public=search_tools.public_results(plan,search_state)
+        context["public_search"]=public
+        job._fresh_public_search=public
+        job._fresh_search=search_tools.summary(search_state)
+        if plan["search_only"] and (job.operation=="search.web" or search_state["status"]=="ok"):
+            success=search_state["status"] in ("ok","empty")
+            output=_payload_text(public) if job.operation=="search.web" else "\n".join("- [[lookup:"+r["lookup_id"]+"]]" for r in public["results"])
+            decision=db.get(RoutingDecision,job.id)
+            trace=_load_json(decision.trace_json,{})
+            trace.update(search=job._fresh_search,execution_mode="search-only",provider_calls=search_state["calls"],fallback_used=False)
+            decision.trace_json=_payload_text(trace)
+            job.status="completed" if success else "failed"
+            job.error=None if success else "search_"+search_state["status"]
+            job.provider=search_state["provider"] or "local"
+            job.model_name="web-search"
+            job.result_type="json" if job.operation=="search.web" else "text"
+            job.result_validated=success
+            job.response_preview="[search response]"
+            job.response_payload=None
+            job.finished_at=utcnow()
+            job.latency_ms=max(0,int((job.finished_at-job.started_at.replace(tzinfo=timezone.utc)).total_seconds()*1000))
+            _clear_transient_payloads(job,s.store_payloads)
+            db.commit()
+            settle_execution(db,job)
+            job._fresh_output=output if success else None
+            job._fresh_result=public if job.operation=="search.web" and success else (output if success else None)
+            return job
+    remaining_budget=None if job.max_cost_usd is None else max(0.0,float(job.max_cost_usd)-search_cost)
     try:
         trace = inspect_routes(
             db, job.task_type, job.quality, prompt, job.max_output_tokens,
-            job.max_cost_usd, force_route_code, context=context, operation=job.operation,
+            remaining_budget, force_route_code, context=context, operation=job.operation,
         )
     except Exception as exc:
         try:
@@ -778,6 +823,7 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
     saved_trace = _load_json(decision.trace_json, {})
     trace["task_assignment"] = saved_trace.get("task_assignment", {"source": "legacy_job", "capability": job.task_type})
     trace["operation"] = saved_trace.get("operation") or job.operation
+    if search_state is not None:trace.update(search=job._fresh_search,execution_mode="search+model" if search_state["calls"] else "model-only")
     _record_contract_trace(trace, contract, validated=False, repaired=False, provider_calls=0)
     decision.trace_json = json.dumps(trace, ensure_ascii=False)
     db.commit()
@@ -785,7 +831,7 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
     try:
         candidates = route_candidates(
             db, job.task_type, job.quality, prompt, job.max_output_tokens,
-            job.max_cost_usd, force_route_code=force_route_code,
+            remaining_budget, force_route_code=force_route_code,
             context=context, operation=job.operation,
         )
     except Exception as exc:
@@ -800,8 +846,7 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
         _clear_transient_payloads(job, s.store_payloads)
         db.commit()
         try:
-            from app.accounts import settle_job
-            settle_job(db, job)
+            settle_execution(db,job)
         except Exception:
             pass
         return job
@@ -812,13 +857,13 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
     if force_route_code is None:
         ordered.extend(_recovery_order(candidates[1:], job.quality))
 
-    max_provider_calls = 1 if force_route_code else min(4, len(ordered))
+    max_provider_calls = 1 if force_route_code or search_mode else min(4, len(ordered))
     max_invalid_content_attempts = 2
     providers = build_providers()
     overall_started = time.perf_counter()
     total_input_tokens = 0
     total_output_tokens = 0
-    total_cost = 0.0
+    total_cost = search_cost
     attempts_trace: list[dict] = []
     last_errors: list[str] = []
     last_raw_text = ""
@@ -861,6 +906,12 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
             })
             continue
 
+        if search_mode:
+            from app.cost_accounting import conservative_preflight_estimate
+            ceiling=conservative_preflight_estimate(r,prompt,context,job.max_output_tokens)
+            if job.max_cost_usd is not None and (ceiling is None or total_cost+ceiling>job.max_cost_usd):
+                last_errors.append("combined_budget_exceeded")
+                continue
         if actual_provider_calls > 0 and job.max_cost_usd is not None:
             projected = total_cost + float(selected.estimated_cost_usd or 0.0)
             if projected > float(job.max_cost_usd):
@@ -887,10 +938,14 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
 
         attempt = JobAttempt(job_id=job.id, route_code=r.code, provider=r.provider, model_name=r.model_name)
         db.add(attempt)
+        if search_mode:
+            db.flush()
+            from app.cost_accounting import snapshot_attempt_start
+            snapshot_attempt_start(db,attempt,r)
         db.commit()
         started = time.perf_counter()
         actual_provider_calls += 1
-        trace["provider_calls"] = actual_provider_calls
+        trace["provider_calls"] = actual_provider_calls+(search_state["calls"] if search_state else 0)
         if actual_provider_calls > 1:
             trace["fallback_used"] = True
             trace["recovery_route"] = r.code
@@ -944,7 +999,7 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
                 trace["final_selected_route"] = r.code
                 trace["final_selected_provider"] = r.provider
                 trace["attempts"] = attempts_trace
-                trace["provider_calls"] = actual_provider_calls
+                trace["provider_calls"] = actual_provider_calls+(search_state["calls"] if search_state else 0)
                 trace["fallback_used"] = actual_provider_calls > 1
                 trace["single_shot"] = actual_provider_calls == 1
                 if recovery_trigger:
@@ -964,8 +1019,7 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
                 db.commit()
                 invalidate_performance_cache(r.code, job.task_type, job.operation)
                 try:
-                    from app.accounts import charge_job
-                    charge_job(db, job)
+                    settle_execution(db,job)
                 except Exception:
                     pass
                 job._fresh_output = canonical_output
@@ -1041,7 +1095,7 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
     job.latency_ms = int((time.perf_counter() - overall_started) * 1000)
     job.finished_at = utcnow()
     trace["attempts"] = attempts_trace
-    trace["provider_calls"] = actual_provider_calls
+    trace["provider_calls"] = actual_provider_calls+(search_state["calls"] if search_state else 0)
     trace["fallback_used"] = actual_provider_calls > 1
     trace["single_shot"] = actual_provider_calls <= 1
     trace["final_selected_route"] = job.selected_route_code
@@ -1073,8 +1127,7 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
     _clear_transient_payloads(job, s.store_payloads)
     db.commit()
     try:
-        from app.accounts import settle_job
-        settle_job(db, job)
+        settle_execution(db,job)
     except Exception:
         pass
     return job

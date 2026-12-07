@@ -19,6 +19,8 @@ from sqlalchemy import func, select
 from app.config import get_settings
 from app.db import Base, SessionLocal, engine
 from app.engine import create_job, execute_job, fail_job_safely
+from app import search_tools
+from sqlalchemy.exc import IntegrityError
 from app.models import Job, JobAttempt, JobFeedback, ModelRoute, RuntimeSetting, RoutingDecision, CustomerAccount, Connector, CreditLedger, CreditOrder, JobBilling, ChatUsageUser, AccountEmailVerification, ExternalIdentity, ExternalOrder, AccountTrash, AccountInvitation, AccountAdminState, AdminAccountAudit, FreshKeyAppBinding
 from app.routing_trace import inspect_routes
 from app.diagnostics import report, VERSION
@@ -359,7 +361,7 @@ def response_for_job(job, output=None, result=None, billing=None):
     billing = billing or getattr(job, "_fresh_billing", None) or {}
     cost_source = ((trace.get("media_asset") or {}).get("cost_source") or
                    ("route_token_tariff" if job.estimated_cost_usd else None))
-    return {
+    response = {
         "run_id": job.id,
         "job_id": job.id,  # backward compatibility
         "status": job.status,
@@ -393,6 +395,11 @@ def response_for_job(job, output=None, result=None, billing=None):
         "recovery_trigger": trace.get("recovery_trigger"),
         "provider_calls": int(trace.get("provider_calls") or 0),
     }
+    if job.operation in search_tools.SEARCH_OPERATIONS:
+        response["search"]=getattr(job,"_fresh_search",None) or trace.get("search")
+        response["public_search"]=getattr(job,"_fresh_public_search",None)
+        response["cost"]["source"]="search_request_and_model_tariff_estimate"
+    return response
 
 
 def routing_context_for_payload(payload):
@@ -426,6 +433,7 @@ def health():
         "structured_recovery": True,
         "provider_failover": True,
         "provider_guard": True,
+        "search":search_tools.capability(),
         "image_generation": bool(media.get("image_generation", {}).get("openai")),
         "image_understanding": bool(media.get("image_understanding", {}).get("openai")),
     })
@@ -904,6 +912,8 @@ def customer_required_reserve(db, payload):
 
 def execute_payload_sync(payload: EngineRequest):
     """Shared synchronous Engine execution for /run and media compatibility endpoints."""
+    if payload.operation in search_tools.SEARCH_OPERATIONS:
+        return execute_search_sync(payload)
     if payload.operation in {"image.understand", "image_understand"} and getattr(g, "connector", None):
         return json_error("Customer image-understanding billing is not enabled yet.", 501)
     with SessionLocal() as db:
@@ -949,6 +959,79 @@ def execute_payload_sync(payload: EngineRequest):
         return jsonify(response_for_job(job, output, result, billing))
 
 
+def execute_search_sync(payload):
+    """New opt-in synchronous operations; same Job and credit ledger."""
+    import uuid, math
+    from app.cost_accounting import atomic_bind_job, atomic_settle_job
+    from app.cost_models import JobSettlementRecord
+    connector_info=getattr(g,"connector",None)
+    trusted=bool(getattr(g,"trusted_chat",False))
+    allowed_ids={x.strip() for x in settings.search_customer_connectors.split(",") if x.strip()}
+    if not trusted and (not connector_info or connector_info["id"] not in allowed_ids):
+        return json_error("Search capability not authorized for this connector",403)
+    try:
+        rid=str(uuid.UUID(str(payload.input_data.get("request_id") or payload.context.get("chat_request_id") or "")))
+    except (ValueError,TypeError,AttributeError):
+        return json_error("Search operations require a UUID request_id",422)
+    if payload.output_contract is not None:
+        return json_error("Search operations have their own result contract",422)
+    if payload.operation=="chat.auto" and payload.input_data.get("web_search") is not True:
+        return json_error("chat.auto requires explicit web_search permission",422)
+    config=search_tools.configured()
+    if payload.operation=="search.web" and not config:
+        return json_error("Search provider unavailable",503)
+    cap=float(settings.search_auto_max_cost_usd)
+    if not math.isfinite(cap) or not 0<cap<=5:return json_error("Search budget configuration invalid",503)
+    limit=float(payload.max_cost_usd) if payload.max_cost_usd is not None else (config[2] if payload.operation=="search.web" else cap)
+    if not math.isfinite(limit) or limit<=0 or limit>cap:return json_error("Invalid search budget",422)
+    if payload.operation=="search.web" and limit<config[2]:return json_error("Insufficient search budget",402)
+    payload.max_cost_usd=limit
+    payload.context["_engine_search_sync"]=True
+    payload.context["_engine_search_authorized"]=True
+    payload.input_data={"web_search":True} if payload.operation=="chat.auto" else {}
+    if not trusted:
+        for field in ("memory_candidates","memory_operation","_chat_memory_verified","chat_identity"):
+            payload.context.pop(field,None)
+        payload.source=connector_info["name"]
+        payload.user_id=payload.user_id or connector_info["account_id"]
+        scope=connector_info["id"]
+    else:
+        payload.source="fresh-chat"
+        payload.context["_chat_memory_verified"]=True
+        scope="trusted-chat"
+    job_id=str(uuid.uuid5(uuid.NAMESPACE_URL,"fresh-engine-search-v1:"+scope+":"+rid))
+    with SessionLocal() as db:
+        if trusted:accept_chat_identity(db,payload)
+        if db.get(Job,job_id):return json_error("Request already recorded; do not repeat",409)
+        reserve=round(limit*credits_per_usd(db),6) if connector_info else 0.0
+        if connector_info and balance(db,connector_info["account_id"])+1e-9<reserve:
+            return json_error("Insufficient credits for search request",402)
+        try:
+            job=create_job(db,payload,job_id=job_id)
+        except IntegrityError:
+            db.rollback()
+            return json_error("Request already recorded; do not repeat",409)
+        if connector_info:
+            try:atomic_bind_job(db,job.id,db.get(Connector,connector_info["id"]),reserve)
+            except ValueError:
+                fail_job_safely(db,job,"search_reserve_rejected")
+                return json_error("Insufficient credits for search request",402)
+        try:job=execute_job(db,job)
+        except Exception as exc:
+            app.logger.exception("Search orchestration failed for job %s",job.id)
+            job=fail_job_safely(db,job,"search_execution_internal",exc)
+        if connector_info and not db.get(JobSettlementRecord,job.id):
+            try:atomic_settle_job(db,job)
+            except Exception:
+                db.rollback()
+                return json_error("Search billing not confirmed; do not retry",502)
+        bill=db.get(JobBilling,job.id)
+        billing={"billing_applied":bool(bill and db.get(JobSettlementRecord,job.id)),
+                 "reserved_credits":float(bill.reserved_credits or 0) if bill else 0,
+                 "credits_charged":float(bill.credits_charged or 0) if bill else 0}
+        return jsonify(response_for_job(job,getattr(job,"_fresh_output",None),getattr(job,"_fresh_result",None),billing))
+
+
 @app.post("/v1/engine/run")
 @require_api_key
 def run_engine():
@@ -964,6 +1047,8 @@ def queue_job():
     payload = parse_engine_request()
     if isinstance(payload, tuple):
         return payload
+    if payload.operation in search_tools.SEARCH_OPERATIONS:
+        return json_error("Search operations currently require synchronous /v1/engine/run.",422)
     if payload.operation in {"image.generate", "image_generation.generate", "image.understand", "image_understand"}:
         return json_error("Media operations currently require synchronous /v1/engine/run.", 422)
     with SessionLocal() as db:

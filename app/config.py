@@ -63,6 +63,15 @@ class Settings(BaseSettings):
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_model: str = "deepseek-flash"
 
+    search_enabled: bool = False
+    search_provider: str = "deepseek"
+    deepseek_search_api_key: str = ""
+    brave_search_api_key: str = ""
+    search_brave_enabled: bool = False
+    brave_search_cost_usd: float = 0.005
+    search_customer_connectors: str = ""
+    search_auto_max_cost_usd: float = 0.05
+
     enable_mock_provider: bool = True
 
     customer_session_secret: str = "change-this-customer-session-secret"

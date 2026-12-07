@@ -179,7 +179,12 @@ def _per_attempt_cost(db, attempt, job, trace):
     route = db.scalar(select(ModelRoute).where(ModelRoute.code == attempt.route_code))
     if row.tariff_version_id is None and route is not None:
         row.tariff_version_id = snapshot_route_price(db, route).id
-    if job.result_type == 'image' or 'image-generation' in (attempt.route_code or ''):
+    if (attempt.route_code or '').startswith('search.'):
+        # Search is request-priced, not token-priced.
+        if row.cost_source not in ('search_request_configured_tariff','unknown_search_cost'):
+            row.cost_usd = None
+            row.cost_source = 'unknown_search_cost'
+    elif job.result_type == 'image' or 'image-generation' in (attempt.route_code or ''):
         source = (trace.get('media_asset') or {}).get('cost_source') or 'image_estimate_unverified'
         # Snapshot the exact code-configured image rate table used by the adapter.
         # This does NOT imply the provider invoice has been reconciled.

@@ -537,3 +537,6 @@ class FreshKeySsoCode(Base):
     binding_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
+
+# Register existing additive cost-audit tables before create_all.
+from app.cost_models import ProviderTariffVersion, AttemptCostRecord, JobBillingTerms, JobSettlementRecord  # noqa: E402,F401
