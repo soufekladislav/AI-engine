@@ -216,7 +216,8 @@ def focus_relevant(row,plan):
     if not focus and not locality:return True
     evidence=" ".join(str(row.get(k,"")) for k in ("title","excerpt","summary","url"))
     terms={w[:4] for w in words(evidence) if len(w)>=3}
-    return bool((not focus or focus&terms) and (not locality or locality&terms))
+    def matches(expected):return not expected or any(a.startswith(b) or b.startswith(a) for a in terms for b in expected)
+    return bool(matches(focus) and matches(locality))
 
 def plan_search(prompt,history=()):
     q=normalize_root_urls(prompt.strip())
