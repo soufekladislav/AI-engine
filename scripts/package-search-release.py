@@ -1,0 +1,18 @@
+"""Build the reviewed 0.8.2 source overlay, without secrets or runtime data."""
+from pathlib import Path
+import hashlib,json,re,zipfile,subprocess
+root=Path(__file__).resolve().parents[1]
+files=["flask_app.py","app/config.py","app/models.py","app/accounts.py","app/engine.py","app/cost_models.py","app/cost_accounting.py","app/search_tools.py","app/providers/messages.py","app/diagnostics.py","app/developer_api.py","app/chat_usage.py","developer_api.md","docs-search-deployment.md"]
+version=re.search(r"^VERSION = ['\"]([^'\"]+)['\"]",(root/"app/diagnostics.py").read_text(),re.M).group(1)
+assert version=="0.8.2"
+dest=root/"download";dest.mkdir(exist_ok=True)
+archive=dest/"fresh-ai-engine.zip"
+with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED) as z:
+    for name in files:
+        p=root/name
+        if p.suffix==".py":compile(p.read_text(),name,"exec")
+        z.write(p,name)
+digest=hashlib.sha256(archive.read_bytes()).hexdigest()
+manifest={"version":version,"archive":archive.name,"sha256":digest,"kind":"source-overlay","source_commit":subprocess.check_output(["git","rev-parse","HEAD"],cwd=root,text=True).strip(),"files":files}
+(dest/"manifest.json").write_text(json.dumps(manifest,ensure_ascii=False,indent=2)+"\n")
+with zipfile.ZipFile(archive) as z:assert z.testzip() is None and sorted(z.namelist())==sorted(files)

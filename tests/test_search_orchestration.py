@@ -1,0 +1,131 @@
+"""No real provider calls. Run against disposable SQLite."""
+import json,uuid
+from types import SimpleNamespace
+from unittest.mock import patch
+import pytest
+from app import search_tools as s
+
+def test_intent_and_source_priority():
+    p=s.plan_operation("Najdi mi datum útoků 11. září a řekni mi jejich historický dopad",{},"chat.auto")
+    assert p["wanted"] and not p["search_only"]
+    assert "řekni" not in p["query"]
+    assert not s.plan_operation("Ahoj",{},"chat.auto")["wanted"]
+    assert not s.plan_operation("Najdi karbonové kolo",{"channel":"fresh-advisor","application_context":{"sources":[{"title":"Karbonové kolo","type":"product"}]}},"chat.auto")["wanted"]
+    assert not s.plan_operation("Najdi heslo k API",{},"chat.auto")["query"]
+    assert not s.plan_operation("Najdi zprávy",{"attachments":[{"text":"private"}]},"chat.auto")["wanted"]
+    assert not s.plan_operation("Najdi zprávy bez internetu",{},"chat.auto")["wanted"]
+    assert s.plan_operation("Jen odkazy na články",{},"chat.auto")["search_only"]
+
+def test_provider_contract():
+    item={"title":"Test","url":"https://example.test/article","snippet":"Evidence","summary":"Summary","site_icon":"https://example.test/favicon.ico"}
+    with patch("app.search_tools.httpx.Client") as factory:
+        client=factory.return_value.__enter__.return_value
+        response=client.stream.return_value.__enter__.return_value
+        response.status_code=200;response.iter_bytes.return_value=[json.dumps({"results":[item]}).encode()]
+        result=s.deepseek_lookup("synthetic-key","query")
+        assert result["billable"] is True
+        assert result["results"][0]["summary"]=="Summary"
+        assert "image" not in result["results"][0]
+        assert "price" not in result["results"][0]
+        assert client.stream.call_args.args==("POST","https://api.deepseek.com/v1/tools/search")
+        assert client.stream.call_args.kwargs["json"]=={"query":"query","count":5,"need_content":False}
+        response.iter_bytes.return_value=[b'{"results":[]}']
+        assert s.deepseek_lookup("synthetic-key","query")["billable"] is False
+        response.status_code=429
+        assert s.deepseek_lookup("synthetic-key","query")["billable"] is False
+
+def test_real_api_and_ledger(monkeypatch):
+    import os
+    if not os.getenv("DATABASE_URL","").startswith("sqlite:"):pytest.skip("disposable SQLite only")
+    import flask_app as api
+    from app.models import CustomerAccount,CreditLedger,JobAttempt,Job,ModelRoute
+    from app.accounts import create_connector
+    from app.cost_models import AttemptCostRecord,JobSettlementRecord
+    from sqlalchemy import select
+    settings=api.settings
+    monkeypatch.setattr(settings,"fresh_chat_engine_key","synthetic-dedicated-chat")
+    monkeypatch.setattr(settings,"fresh_engine_api_keys","synthetic-legacy")
+    monkeypatch.setattr(settings,"search_enabled",True)
+    monkeypatch.setattr(settings,"search_provider","deepseek")
+    monkeypatch.setattr(settings,"deepseek_search_api_key","synthetic-search")
+    monkeypatch.setattr(settings,"search_brave_enabled",False)
+    with api.SessionLocal() as db:
+        accounts=[];keys=[];ids=[]
+        for _ in range(2):
+            a=CustomerAccount(email=str(uuid.uuid4())+"@example.test",password_hash="not-real",active=True)
+            db.add(a);db.commit();accounts.append(a.id)
+            db.add(CreditLedger(account_id=a.id,delta_credits=100,entry_type="topup",reference="test"))
+            db.commit()
+            c,k=create_connector(db,a.id,"test-search");keys.append(k);ids.append(c.id)
+        monkeypatch.setattr(settings,"search_customer_connectors",",".join(ids))
+        route=db.scalar(select(ModelRoute).where(ModelRoute.provider=="openai"))
+        assert route
+        route.input_usd_per_million=1;route.output_usd_per_million=1;route.enabled=True
+        db.commit()
+    client=api.app.test_client();path="/v1/engine/run"
+    def post(key,op="search.web",rid=None,**extra):
+        payload={"operation":op,"prompt":"Najdi veřejný zdroj","input_data":{"request_id":rid or str(uuid.uuid4()),"web_search":True}}
+        payload.update(extra)
+        return client.post(path,json=payload,headers={"Authorization":"Bearer "+key})
+    rows=[{"title":"Public source","url":"https://example.test/article","excerpt":"Evidence","type":"page"}]
+    with patch("app.search_tools.deepseek_lookup",return_value={"status":"ok","results":rows,"billable":True}) as ds,patch("app.search_tools.web_lookup") as brave,patch("app.engine.build_providers") as providers:
+        rid=str(uuid.uuid4())
+        assert post("synthetic-legacy").status_code==403
+        assert post(keys[0],max_cost_usd=0.0001).status_code==402
+        result=post(keys[0],rid=rid)
+        assert result.status_code==200,result.get_data(as_text=True)
+        data=result.get_json()
+        assert data["status"]=="completed",data
+        assert data["result"]["results"][0]["url"]==rows[0]["url"]
+        assert data["provider_calls"]==1
+        assert data["estimated_cost_usd"]==pytest.approx(.00075)
+        assert data["credits"]["billing_applied"]
+        assert data["credits"]["charged"]==pytest.approx(.75)
+        assert post(keys[0],rid=rid).status_code==409
+        other=post(keys[1],rid=rid).get_json()
+        assert other["job_id"]!=data["job_id"]
+        assert ds.call_count==2
+        brave.assert_not_called();providers.assert_not_called()
+        with api.SessionLocal() as db:
+            attempt=db.scalar(select(JobAttempt).where(JobAttempt.job_id==data["job_id"]))
+            assert attempt.route_code=="search.deepseek"
+            assert db.get(AttemptCostRecord,attempt.id).cost_usd==pytest.approx(.00075)
+            assert db.get(JobSettlementRecord,data["job_id"]).charged_credits==pytest.approx(.75)
+        # Disabled/sensitive requests must not call a search provider.
+        assert post(keys[0],prompt="Najdi heslo k API").get_json()["status"]=="failed"
+        assert ds.call_count==2
+        monkeypatch.setattr(settings,"search_enabled",False)
+        assert post(keys[0]).status_code==503
+        assert ds.call_count==2
+
+def test_combined_job_uses_existing_model_path(monkeypatch):
+    import os
+    if not os.getenv("DATABASE_URL","").startswith("sqlite:"):pytest.skip("disposable SQLite only")
+    import flask_app as api
+    from app.models import ModelRoute,JobAttempt
+    from sqlalchemy import select
+    settings=api.settings
+    monkeypatch.setattr(settings,"fresh_chat_engine_key","synthetic-dedicated-chat")
+    monkeypatch.setattr(settings,"search_enabled",True)
+    monkeypatch.setattr(settings,"search_provider","deepseek")
+    monkeypatch.setattr(settings,"deepseek_search_api_key","synthetic-search")
+    with api.SessionLocal() as db:
+        route=db.scalar(select(ModelRoute).where(ModelRoute.provider=="openai"))
+        route.enabled=True;route.input_usd_per_million=1;route.output_usd_per_million=1
+        db.commit()
+    candidate=SimpleNamespace(route=route,estimated_cost_usd=.005,score=100)
+    provider=SimpleNamespace(generate=lambda model,prompt,context,max_tokens:SimpleNamespace(text="Odpověď [[lookup:1]]",input_tokens=100,output_tokens=50))
+    row={"title":"Public source","url":"https://example.test/article","excerpt":"Evidence"}
+    with patch("app.search_tools.deepseek_lookup",return_value={"status":"ok","results":[row],"billable":True}) as ds,patch("app.engine.route_candidates",return_value=[candidate]),patch("app.engine.inspect_routes",return_value={}),patch("app.engine.build_providers",return_value={"openai":provider}):
+        response=api.app.test_client().post("/v1/engine/run",headers={"Authorization":"Bearer synthetic-dedicated-chat"},json={"operation":"chat.auto","prompt":"Najdi zdroj a vysvětli souvislosti","input_data":{"request_id":str(uuid.uuid4()),"web_search":True},"max_cost_usd":.05})
+        assert response.status_code==200,response.get_data(as_text=True)
+        data=response.get_json()
+        assert data["status"]=="completed",data
+        assert data["output"]=="Odpověď [[lookup:1]]"
+        assert data["public_search"]["results"][0]["url"]==row["url"]
+        assert data["provider_calls"]==2
+        assert data["estimated_cost_usd"]==pytest.approx(.0009)
+        ds.assert_called_once()
+        with api.SessionLocal() as db:
+            attempts=db.scalars(select(JobAttempt).where(JobAttempt.job_id==data["job_id"])).all()
+            assert len(attempts)==2
