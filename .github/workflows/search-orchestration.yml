@@ -37,7 +37,7 @@ jobs:
       - run: python scripts/package-search-release.py
       - uses: actions/upload-artifact@v4
         with:
-          name: fresh-ai-engine-0.8.3-overlay
+          name: fresh-ai-engine-0.8.4-overlay
           path: download/
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -51,11 +51,11 @@ jobs:
           ref: main
       - uses: actions/download-artifact@v4
         with:
-          name: fresh-ai-engine-0.8.3-overlay
+          name: fresh-ai-engine-0.8.4-overlay
           path: download/
       - run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA" || exit 0
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add download/fresh-ai-engine.zip download/manifest.json
-          if ! git diff --cached --quiet; then git commit -m "Publish Engine 0.8.3 overlay [skip ci]" && git push origin HEAD:main; fi
+          if ! git diff --cached --quiet; then git commit -m "Publish Engine 0.8.4 overlay [skip ci]" && git push origin HEAD:main; fi

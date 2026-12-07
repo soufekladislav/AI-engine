@@ -140,3 +140,13 @@ def test_exact_public_domain_not_unrelated_brand():
     assert not s.matches_domain("https://www.mmdecin.cz/",p["target_domain"])
     for q in ["Najdi https://example.com/private/path","Najdi https://example.com/?token=secret","Najdi https://user:pass@example.com/","Najdi uživatele user@example.com","Najdi http://localhost/"]:
         assert not s.plan_operation(q,{},"chat.auto")["query"],q
+
+def test_natural_questions_and_language():
+    assert s.plan_operation("Co je Fresh Crackers?",{},"chat.auto")["wanted"]
+    assert s.plan_operation("Popiš mi o čem je projekt Adrenaline Race. Někdo mi o tom povídal, tak bych chtěl vědět.",{"conversation":[{"role":"user","content":"Najdi www.adrenalinerace.eu"}]},"chat.auto")["target_domain"]=="adrenalinerace.eu"
+    assert not s.plan_operation("Co je marketingová strategie?",{},"chat.auto")["wanted"]
+    assert not s.suitable_language({"title":"Fresh Crackers Тенденции использования веб-технологий"},"cs")
+    assert s.suitable_language({"title":"Fresh Crackers marketing and technology"},"cs")
+    assert not s.name_match("Adrenalin Challenge Kids","Adrenaline Race")
+    assert s.name_match("O projektu Adrenaline Race","Adrenaline Race")
+    assert s.plan_operation("Pájo, co víš o zdravých účincích Aloe?",{},"chat.auto")["wanted"]
