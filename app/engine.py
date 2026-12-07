@@ -773,11 +773,15 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
         context["public_search"]=public
         job._fresh_public_search=public
         job._fresh_search=search_tools.summary(search_state)
-        if plan["search_only"]:
+        no_domain_evidence=bool(job.operation=="chat.auto" and plan.get("target_domain") and not public["results"] and not plan.get("profiles") and not plan.get("local_match"))
+        if plan["search_only"] or no_domain_evidence:
             success=search_state["status"] in ("ok","empty")
             output=_payload_text(public) if job.operation=="search.web" else ("\n".join("- [[lookup:"+r["lookup_id"]+"]]" for r in public["results"]) or "Nebyly nalezeny použitelné výsledky.")
             if job.operation=="chat.auto" and not success:
                 output="Internetové vyhledávání nebylo dostupné nebo povolené."
+                success=True
+            if no_domain_evidence:
+                output="Pro požadovanou doménu "+plan["target_domain"]+" nemám ověřené podklady. Nemohu spolehlivě popsat její projekt ani ji zaměňovat za podobně pojmenované stránky."
                 success=True
             decision=db.get(RoutingDecision,job.id)
             trace=_load_json(decision.trace_json,{})
