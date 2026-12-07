@@ -95,7 +95,68 @@ def suitable_language(row,language):
 
 def capability_question(prompt):
     s=fold(prompt)
-    return len(s)<180 and bool(re.search(r"\b(?:umis|muzes|dokazes|mas pristup|can you|do you have)\b",s) and re.search(r"\b(?:internet\w*|web\w*|vyhledav\w*|search)\b",s)) and not bool(re.search(r"\b(?:najdi|vyhledej|doporuc\w*|porovnej|nabidk\w*|produkt\w*|cen\w*|search for|find me)\b",s))
+    return len(s)<180 and bool(re.search(r"\b(?:umis|muzes|dokazes|mas pristup|can you|do you have)\b",s) and re.search(r"\b(?:internet\w*|web\w*|vyhledav\w*|search)\b",s)) and not bool(re.search(r"\b(?:najdi|vyhledej|doporuc\w*|porovnej|nabidk\w*|produkt\w*|cen\w*|search for|find me)\b",s)) and not bool(DISCOVERY.search(s))
+
+
+# General discovery and conversational refinements, not a sector/SKU catalogue.
+DISCOVERY=re.compile(r"\b(?:vis|vite|znas|znate)\s+(?:o\s+)?(?:nejak\w*|kde|kdo)\b|\b(?:kde|kam)\s+(?:se\s+)?(?:da|daji|muzu|muzeme|najdu|najdeme|je|jsou|zajit|vyrazit|jit|koupit|objednat)\b|\b(?:nekoho|nekdo|firmu|firma|servis)\s*,?\s*kdo\b|\b(?:kdo)\s+(?:opravuje|prodava|nabizi|poskytuje|provozuje)\b")
+REFINEMENT=re.compile(r"\b(?:i okoli|v okoli|nebo okoli|klidne|radeji|spise|ten kdo|tu prvni|tu druhou|bez toho|konkretne|konkretni|nemam cas|doporucil|doporucis|posli odkaz|dej odkaz|porovnej)\b")
+LOCALITY=re.compile(r"\b(?:v|ve|u|okoli|okolí|blizko|blízko)\s+[A-ZÁČĎÉĚÍŇÓŘŠŤÚŮÝŽ][\w-]+|\b(?:okoli|okolí)\b")
+ACK=re.compile(r"^(?:ahoj|diky|dekuji|super|skvele|ok|ano|ne)[.! ]*$")
+_CONTEXT_STOP={"chtel","chtela","bych","chteli","chci","nejak","nejaka","nejake","nejakou","proste","jeste","prosim","najdi","najit","vyhledej","hledam","doporuc","doporucil","doporucis","konkretne","konkretni","klidne","okoli","spise","radeji","mohl","mohla","nemam","koupit","tohle","ten","tahle","toto","tak","jsem","nebo","ktere","ktery","kdyby","neco","nekoho","dalsi","nejlepsi","cenu","cena"}
+def _topic_stems(value):
+    return {w[:4] for w in words(value) if len(w)>=4 and w not in _CONTEXT_STOP}
+
+def _public_followup(query,history):
+    """Use only recent user-authored public search context, never assistant claims,
+    attachments, memories or arbitrary private history. Keep a bounded query.
+    A new independent subject must not inherit the previous search target."""
+    normalized=fold(query)
+    if len(query)>240 or ACK.fullmatch(normalized) or SENSITIVE.search(normalized):
+        return query,False
+    if target_domain(query) or entity_subject(query) or EXPLICIT.search(normalized):
+        return query,False
+    if re.match(r"^(?:co je|kdo je|jak funguje|vysvetli|popis)\b",normalized):
+        return query,False
+    refine=bool(FOLLOWUP.search(normalized) or REFINEMENT.search(normalized))
+    current=_topic_stems(query)
+    intervening=[]
+    for turn in reversed(list(history)[-10:]):
+        if not isinstance(turn,dict) or turn.get("role")!="user":continue
+        prior=text(turn.get("content"),1000)
+        if not prior or len(prior)>240 or SENSITIVE.search(fold(prior)) or target_domain(prior):
+            break
+        p=fold(prior)
+        if ACK.fullmatch(p):continue
+        if prior==query:continue
+        if entity_subject(prior):break
+        # A capability preface plus a concrete public need is not merely a
+        # capability question. Preserve the need, not the preface.
+        if "?" in prior:
+            tail=prior.split("?",1)[1].strip()
+            if tail and (DISCOVERY.search(fold(tail)) or LOOKUP.search(fold(tail))):
+                prior=tail;p=fold(prior)
+        prior_terms=_topic_stems(prior)
+        anchor=bool(DISCOVERY.search(p) or LOOKUP.search(p) or FACTUAL.search(p))
+        weak=bool(FOLLOWUP.search(p) or REFINEMENT.search(p)) and len(prior_terms)<2
+        if anchor and not weak and not capability_question(prior):
+            if not (refine or current&prior_terms):
+                break
+            parts=[prior]
+            for extra in reversed(intervening):
+                if _topic_stems(extra)&(prior_terms|current):
+                    parts.append(extra)
+            parts.append(query)
+            while len(" ".join(parts).encode("utf-8"))>500 and len(parts)>2:
+                parts.pop(1)
+            combined=" ".join(parts)
+            if len(combined.encode("utf-8"))<=500 and not SENSITIVE.search(fold(combined)):
+                return combined,True
+            break
+        if re.match(r"^(?:co je|kdo je|jak funguje|vysvetli|popis)\b",p):break
+        if len(intervening)>=3:break
+        intervening.append(prior)
+    return query,False
 
 def plan_search(prompt,history=()):
     q=normalize_root_urls(prompt.strip())
@@ -103,15 +164,14 @@ def plan_search(prompt,history=()):
     explicit=q.lower().startswith("/web ") or bool(EXPLICIT.search(fold(q)))
     if q.lower().startswith("/web "):q=q[5:].strip()
     normalized=fold(q);subject=entity_subject(q)
-    wanted=bool(explicit or domain or subject or FACTUAL.search(normalized) or LOOKUP.search(normalized) or FOLLOWUP.search(normalized));purchase=bool(PURCHASE.search(normalized))
-    if not domain and FOLLOWUP.search(normalized) and len(words(q))<7:
-        for turn in reversed(list(history)[-6:]):
-            if not isinstance(turn,dict) or turn.get("role")!="user":continue
-            previous=text(turn.get("content"),1000)
-            if len(previous)<=240 and LOOKUP.search(fold(previous)) and not SENSITIVE.search(fold(previous)):
-                q=previous+" "+q;purchase=purchase or bool(PURCHASE.search(fold(previous)));wanted=True;break
-    safe=bool(q and len(q.encode("utf-8"))<=500 and not SENSITIVE.search(fold(q)))
-    return {"wanted":wanted,"explicit":explicit,"purchase":purchase,"query":q if safe else "", "safe":safe,"target_domain":domain if wanted and safe else "","subject":subject if safe else ""}
+    q,continued=_public_followup(q,history) if not explicit else (q,False)
+    combined=fold(q)
+    discovery=bool(DISCOVERY.search(combined))
+    wanted=bool(explicit or domain or subject or FACTUAL.search(combined) or LOOKUP.search(combined) or discovery or continued)
+    if not explicit and ACK.fullmatch(normalized):wanted=False
+    purchase=bool(PURCHASE.search(combined))
+    safe=bool(q and len(q.encode("utf-8"))<=500 and not SENSITIVE.search(combined))
+    return {"wanted":wanted,"explicit":explicit,"purchase":purchase,"query":q if safe else "", "safe":safe,"target_domain":domain if wanted and safe else "","subject":subject if safe else "","continued":continued,"local_discovery":bool(discovery and LOCALITY.search(q) and not domain)}
 
 def site_origin(value):
     if not isinstance(value,str):return ""
@@ -143,6 +203,8 @@ def clean(value,n):
     return html.unescape(re.sub(r"<[^>]*>","",text(value,n*2)))[:n]
 
 def relevant_own(rows,plan):
+    # A topical article alone is not a verified local service/venue list.
+    if plan.get("local_discovery"):return False
     terms=words(plan["query"])-{"najdi","vyhledej","hledam","shanim","chtel","bych","prosim","koupit","nejake","nejlepsi","konkretne","doporuc","darky","produkt","produkty","nabidku","cena"}
     for row in rows:
         if not isinstance(row,dict) or (plan["purchase"] and row.get("type")!="product"):continue

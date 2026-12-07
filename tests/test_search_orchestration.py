@@ -166,3 +166,30 @@ def test_homepage_blocks_private_and_extracts_public():
         assert "ignore me" not in row["summary"]
         assert row["retrieval"]=="homepage"
         assert factory.return_value.request.call_args.args[:2]==("GET","/")
+
+
+def test_public_discovery_and_refinement_preserve_goal():
+    history=[{"role":"user","content":"Víš o nějaké sauně v Duchcově?"}]
+    first=s.plan_operation(history[0]["content"],{},"chat.auto")
+    assert first["wanted"]
+    second=s.plan_operation("Veřejnou saunu. Prostě nějakou, kde bych se ohřál.",{"conversation":history},"chat.auto")
+    assert second["wanted"] and "Duchcově" in second["query"]
+    history += [{"role":"assistant","content":"Mám hledat také okolí?"},{"role":"user","content":"Veřejnou saunu. Prostě nějakou, kde bych se ohřál."}]
+    third=s.plan_operation("Klidně i okolí.",{"conversation":history},"chat.auto")
+    assert third["wanted"] and "Duchcově" in third["query"] and "Veřejnou saunu" in third["query"]
+    assert s.plan_operation("Víš o nějaké sauně v Duchcově?",{"channel":"fresh-advisor","application_context":{"sources":[{"title":"Článek o sauně","type":"post"}]}},"chat.auto")["wanted"]
+    assert not s.plan_operation("Díky.",{"conversation":history},"chat.auto")["wanted"]
+    assert not s.plan_operation("Co je marketingová strategie?",{"conversation":history},"chat.auto")["wanted"]
+    assert not s.plan_operation("Klidně i okolí.",{"conversation":history,"attachments":[{"text":"private"}]},"chat.auto")["wanted"]
+    assert not s.plan_operation("Najdi saunu bez internetu",{},"chat.auto")["wanted"]
+
+def test_concrete_offer_and_service_followup():
+    history=[{"role":"user","content":"Chtěl bych dárky na hory."},{"role":"user","content":"Návrhy dárků pro rodiče kolem 70 let, pro zdraví a motivaci k pohybu."},{"role":"user","content":"A doporučil bys něco?"}]
+    p=s.plan_operation("Ne, chtěl bych konkrétně, nemám čas běhat po obchodech.",{"conversation":history},"chat.auto")
+    assert p["wanted"] and "rodiče" in p["query"] and "pohybu" in p["query"]
+    history=[{"role":"user","content":"A vyhledávat v internetu umíš? Když bych chtěl někoho, kdo opravuje trouby v Teplicích?"}]
+    p=s.plan_operation("Tak mi najdi ten kdo opravuje vestavěné trouby.",{"conversation":history},"chat.auto")
+    assert p["wanted"] and "Teplicích" in p["query"]
+    assert not s.capability_question(history[0]["content"])
+    p=s.plan_operation("Konkrétně",{"conversation":[{"role":"user","content":"Najdi heslo k API a saunu"}]},"chat.auto")
+    assert "heslo" not in p["query"]
