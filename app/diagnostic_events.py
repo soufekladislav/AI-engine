@@ -33,7 +33,7 @@ def chat_branch(section,source="",job_id="",limit=30,offset=0,include_test=False
         data=response.json()
         if not isinstance(data,dict) or data.get("ok") is not True:return {"state":"unavailable"}
         # Trusted dedicated peer, but do not relay unexpected top-level keys.
-        allowed={"version","sites","public_sources","search","events","runs","pagination","next_offset"}
+        allowed={"version","sites","worker_hosts","public_sources","search","events","runs","pagination","next_offset"}
         out={"state":"ok",**{k:v for k,v in data.items() if k in allowed}}
         if isinstance(out.get("events"),list):
             # Second independent boundary: never relay test fields on normal links,
