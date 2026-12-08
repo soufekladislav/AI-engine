@@ -279,3 +279,53 @@ def test_search_observation_public_projection():
     assert o["output_reference_count"]==2
     assert o["output_reference_ids"]==[{"kind":"lookup","id":"1"},{"kind":"advisor","id":"12"}]
     assert "PRIVATE_SENTINEL" not in json.dumps(o)
+
+
+def test_central_diagnostic_sections_and_scope(monkeypatch):
+    import flask_app as api
+    from app.diagnostic_share import generate,revoke
+    from app import diagnostic_events as d
+    with api.SessionLocal() as db:
+        token,_=generate(db)
+    client=api.app.test_client()
+    with patch("app.diagnostic_events.chat_branch",return_value={"state":"ok","sites":[{"origin":"https://example.test"}]}) as peer:
+        overview=client.get("/diagnostics/manifest.json?key="+token).get_json()
+        assert "connections" in overview["sections"] and "tests" not in overview["sections"]
+        peer.assert_not_called()
+        assert client.get("/diagnostics/manifest.json?key="+token+"&section=tests").status_code==403
+        assert client.get("/diagnostics/manifest.json?key="+token+"&section=connections").get_json()["chat"]["sites"][0]["origin"]=="https://example.test"
+        with api.SessionLocal() as db:
+            token,_=generate(db,include_test=True)
+        assert client.get("/diagnostics/manifest.json?key="+token+"&section=tests").status_code==200
+        assert peer.call_args.args[-1] is True
+    with api.SessionLocal() as db:revoke(db)
+    assert client.get("/diagnostics/manifest.json?key="+token+"&section=tests").status_code==404
+    assert client.post("/v1/diagnostics/events",json={}).status_code==401
+    with pytest.raises(ValueError):d.normalize_event({"event_id":str(uuid.uuid4()),"kind":"task","status":"completed","prompt":"PRIVATE"})
+    e=d.normalize_event({"event_id":str(uuid.uuid4()),"kind":"task","status":"completed","item_count":3})
+    assert e["item_count"]==3
+
+def test_local_event_requires_bound_connector(monkeypatch):
+    import flask_app as api
+    from app.models import CustomerAccount,FreshKeyAppBinding
+    from app.accounts import create_connector
+    with api.SessionLocal() as db:
+        a=CustomerAccount(email=str(uuid.uuid4())+"@example.test",password_hash="not-real",active=True)
+        db.add(a);db.commit()
+        c,key=create_connector(db,a.id,"diagnostic app")
+        cid=c.id
+    client=api.app.test_client()
+    headers={"Authorization":"Bearer "+key}
+    event={"event_id":str(uuid.uuid4()),"kind":"sync","status":"completed","item_count":4,"version":"0.1.0"}
+    assert client.post("/v1/diagnostics/events",json=event,headers=headers).status_code==403
+    with api.SessionLocal() as db:
+        db.add(FreshKeyAppBinding(connector_id=cid,app_code="test-diagnostic-app"));db.commit()
+    response=client.post("/v1/diagnostics/events",json=event,headers=headers)
+    assert response.status_code==200,response.get_data(as_text=True)
+    assert client.post("/v1/diagnostics/events",json=event,headers=headers).get_json()["created"] is False
+    assert client.post("/v1/diagnostics/events",json=dict(event,event_id=str(uuid.uuid4()),job_id=str(uuid.uuid4())),headers=headers).status_code==403
+    from app.diagnostic_events import app_events
+    with api.SessionLocal() as db:
+        rows=app_events(db,"test-diagnostic-app")["events"]
+        assert rows[0]["event_id"]==event["event_id"]
+        assert "connector_id" not in rows[0]

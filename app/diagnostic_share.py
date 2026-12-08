@@ -42,8 +42,8 @@ def snapshot(db):
         raise ValueError('Diagnostický ZIP přesahuje povolenou velikost 12 MiB.')
     return data, bundle
 
-def generate(db):
-    data, bundle = '{}', b''
+def generate(db, include_test=False):
+    data, bundle = json.dumps({'test_scope':bool(include_test)}), b''
     token = secrets.token_urlsafe(32)
     now = utcnow()
     row = db.get(DiagnosticShare, 'current')
@@ -66,7 +66,7 @@ def refresh(db):
     row = current(db)
     if not row:
         return None
-    row.manifest_json = '{}'
+    # Preserve the selected disclosure scope across refresh.
     row.bundle_zip = b''
     row.refreshed_at = utcnow()
     db.commit()

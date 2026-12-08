@@ -19,7 +19,7 @@ from app.provider_guard import all_provider_guards
 from app.admin_alerts import list_admin_alerts
 from app.fresh_key import provider_status
 
-VERSION = '0.8.10'
+VERSION = '0.8.11'
 EXTS = {'.py', '.html', '.css', '.js', '.json', '.md', '.txt', '.ini'}
 EXCLUDED = {'.env', '.db', '.sqlite', '.sqlite3', 'stderr.log', 'stdout.log', '.htaccess'}
 MAX_FILE = 300_000
@@ -192,7 +192,7 @@ def support_bundle(db, manifest=None):
 # Never export raw prompts, responses, account identifiers, context or free-form
 # router/provider errors through the bearer link. Public source evidence is
 # recorded as a limited projection when the search runs.
-LIVE_SECTIONS = ("overview", "jobs", "search", "errors", "job", "configuration", "files")
+LIVE_SECTIONS = ("overview", "jobs", "search", "errors", "job", "configuration", "files", "connections", "events", "advisor_runs", "tests")
 def _date(value):
     return value.isoformat() if value else None
 
@@ -232,7 +232,8 @@ def _job_row(job, detailed=False):
                           "execution_mode": trace.get("execution_mode")}
     return row
 
-def live_manifest(db, section="overview", source="", job_id="", limit=30, offset=0, now=None):
+def live_manifest(db, section="overview", source="", job_id="", limit=30, offset=0, now=None, include_test=False):
+    from app import diagnostic_events as support
     if section not in LIVE_SECTIONS:
         raise ValueError("Unknown diagnostic section")
     now = now or datetime.now(timezone.utc)
@@ -247,7 +248,7 @@ def live_manifest(db, section="overview", source="", job_id="", limit=30, offset
               "section": section, "generated_at": now.isoformat(),
               "window": {"from": cutoff.isoformat(), "to": now.isoformat(), "hours": 24},
               "privacy": {"raw_prompts": False, "raw_answers": False, "credentials": False,
-                          "scope": "Engine jobs; application-local events not yet connected"}}
+                          "test_scope":bool(include_test),"test_texts":bool(include_test),"scope": "Engine jobs and connected application diagnostics; test turns only when explicitly selected"}}
     if section == "overview":
         rows = db.execute(select(Job.source, Job.status, func.count(Job.id),
                                 func.sum(Job.estimated_cost_usd)).where(*filters).group_by(Job.source, Job.status)).all()
@@ -265,9 +266,22 @@ def live_manifest(db, section="overview", source="", job_id="", limit=30, offset
             "job": {"section":"job","required":"job_id"},
             "configuration": {"section":"configuration"},
             "files": {"section":"files"},
+            "connections":{"section":"connections"},
+            "events":{"section":"events","filter":"source","pagination":"limit,offset"},
+            "advisor_runs":{"section":"advisor_runs","pagination":"limit,offset"},
+            **({"tests":{"section":"tests","filter":"source","pagination":"limit,offset"}} if include_test else {}),
         }
         result["navigation"] = "Keep the original bearer URL; append &section=jobs (or another listed section), optionally &source=fresh-advisor, &job_id=... for job, &limit=30&offset=0. No new token needed."
         result["total_jobs"] = sum(x["jobs"] for x in apps.values())
+        return result
+    if section=="connections":
+        result["registered_apps"]=support.app_registry(db)
+        result["chat"]=support.chat_branch("connections")
+        return result
+    if section in ("events","advisor_runs","tests"):
+        if section=="tests" and not include_test:raise PermissionError("Test scope required")
+        result["chat"]=support.chat_branch(section,source,job_id,limit,offset,include_test if section=="tests" else False)
+        if section=="events":result["application_events"]=support.app_events(db,source,job_id,limit,offset,now)
         return result
     if section == "configuration":
         cfg = report(db, include_jobs=False)
@@ -281,6 +295,10 @@ def live_manifest(db, section="overview", source="", job_id="", limit=30, offset
             raise ValueError("Invalid job_id")
         job = db.scalar(select(Job).where(*filters,Job.id==job_id))
         result["job"] = _job_row(job, True) if job else None
+        if job:
+            result["application_events"]=support.app_events(db,source,job_id,limit,offset,now)
+            if job.source in ("fresh-chat","fresh-advisor"):
+                result["chat"]=support.chat_branch("job",job.source,job_id,limit,offset,include_test)
         return result
     if section == "search":
         filters.append(or_(Job.operation.in_(("chat.auto","search.web")),Job.routing_decision.has(RoutingDecision.trace_json.contains('"search_observation"'))))

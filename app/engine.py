@@ -769,6 +769,11 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
     if search_mode:
         plan=search_tools.plan_operation(prompt,context,job.operation)
         search_state=search_tools.record_search(db,job,context,plan)
+        # Return the already-authorized public search query only to the same
+        # explicit test caller. Never persist its text in the Engine trace.
+        if context.get("diagnostic_test") is True and context.get("channel") in ("fresh-ai-chat-web","fresh-advisor") and search_state["calls"] and plan.get("query"):
+            if not search_tools.SENSITIVE.search(search_tools.fold(plan["query"])):
+                job._fresh_diagnostic_query=plan["query"][:500]
         search_cost=float(search_state["cost_usd"])
         public=search_tools.public_results(plan,search_state)
         context["public_search"]=public
