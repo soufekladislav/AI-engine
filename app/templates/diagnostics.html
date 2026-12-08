@@ -4,7 +4,7 @@
 <header><div><h1>Manifest & diagnostika</h1><p>Živý přehled úloh za posledních 24 hodin. Stejný odkaz vrací aktuální data. Časy jsou zobrazené v pásmu Praha.</p></div></header>
 {% if notice %}<div class="notice {{ 'warn' if error else '' }}">{{ notice }}</div>{% endif %}
 <section class="panel diag-simple">
-  <div class="panelhead"><div><h2>Živý manifest</h2><p>Manifest neobsahuje API klíče, hesla, databázi ani původní prompty.</p></div></div>
+  <div class="panelhead"><div><h2>Živý manifest</h2><p>Běžný manifest neobsahuje obsah konverzací. Testovací obsah jen po výslovném zaškrtnutí; používej veřejná nebo syntetická zadání.</p></div></div>
   <div class="diag-meta">
     <div><small>Engine</small><strong>v{{ report.engine_version or engine_version }}</strong></div>
     <div><small>Přehled načten</small><strong>{{ report.generated_at|prague_time if report.generated_at else '—' }}</strong></div>
@@ -23,7 +23,7 @@
   {% endif %}
 
   <div class="action-row">
-    <form method="post" action="/admin/diagnostics/generate"><button>{{ 'Obnovit odkaz' if share else 'Vytvořit přístupový odkaz' }}</button></form>
+    <form method="post" action="/admin/diagnostics/generate"><label><input type="checkbox" name="include_test" value="1"> Zahrnout výslovně označené testovací dotazy a odpovědi správců (/diag)</label><button>{{ 'Obnovit odkaz' if share else 'Vytvořit přístupový odkaz' }}</button></form>
 
     {% if share %}<form method="post" action="/admin/diagnostics/revoke"><button class="danger" type="submit">Zneplatnit odkaz</button></form>{% endif %}
   </div>
@@ -32,6 +32,6 @@
   <details class="diag-secondary"><summary>Diagnostický ZIP pro hlubší kontrolu</summary><p>ZIP obsahuje manifest a bezpečný výběr zdrojových souborů; neobsahuje <code>.env</code>, databázi ani raw logy.</p><div class="copy-row"><input id="bundle-url" class="share-url mono" readonly value="{{ bundle_url }}"><button type="button" onclick="copyField('bundle-url')">Kopírovat</button><a class="button-link" href="{{ bundle_url }}" target="_blank" rel="noreferrer noopener">Stáhnout ZIP</a></div></details>
   {% endif %}
 </section>
-<section class="panel"><h2>Obsah manifestu</h2><p>Jeden odkaz, průběžná data: přehled aplikací, úlohy, vyhledávání, chyby, detail úlohy, konfigurace a soubory. Čtenář připojí <code>&amp;section=search</code> nebo jiný filtr ze seznamu v JSON. Data se čtou při každém otevření; platnost klíče a časové okno dat jsou oddělené. Žádné původní prompty, odpovědi, soukromé údaje ani přístupové klíče.</p>{% if report.applications %}<table><thead><tr><th>Aplikace</th><th>Úlohy za 24 h</th><th>Náklad USD</th></tr></thead><tbody>{% for a in report.applications %}<tr><td>{{ a.source }}</td><td>{{ a.jobs }}</td><td>{{ '%.4f'|format(a.cost_usd) }}</td></tr>{% endfor %}</tbody></table>{% endif %}</section>
+<section class="panel"><h2>Obsah manifestu</h2><p>Jeden odkaz, průběžná data: přehled aplikací, úlohy, vyhledávání, chyby, detail úlohy, konfigurace a soubory. Čtenář připojí <code>&amp;section=search</code> nebo jiný filtr ze seznamu v JSON. Data se čtou při každém otevření; platnost klíče a časové okno dat jsou oddělené. Běžný provoz bez textů konverzací. Připojené weby a aplikace v sekci connections; lokální události v events; testovací dotazy a odpovědi v tests pouze u odkazu s povoleným testovacím obsahem.</p>{% if report.applications %}<table><thead><tr><th>Aplikace</th><th>Úlohy za 24 h</th><th>Náklad USD</th></tr></thead><tbody>{% for a in report.applications %}<tr><td>{{ a.source }}</td><td>{{ a.jobs }}</td><td>{{ '%.4f'|format(a.cost_usd) }}</td></tr>{% endfor %}</tbody></table>{% endif %}</section>
 <script>function copyField(id){const el=document.getElementById(id);navigator.clipboard.writeText(el.value).then(()=>{el.select();});}</script>
 {% endblock %}
