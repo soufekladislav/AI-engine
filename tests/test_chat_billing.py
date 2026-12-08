@@ -61,3 +61,19 @@ def test_paid_chat_account_isolation_and_idempotency(monkeypatch):
     assert status.status_code == 200
     assert status.get_json()["credits"] < 1000
     assert client.post("/v1/engine/jobs", json=p, headers=headers).status_code == 403
+
+
+def test_pilot_selects_only_central_ids():
+    from types import SimpleNamespace
+    from app.chat_billing import enabled_for, ChatBillingError
+    cfg=SimpleNamespace(fresh_chat_customer_billing=True,fresh_chat_customer_billing_fresh_ids="99, 123")
+    assert enabled_for({"chat_user_id":1,"fresh_user_id":99},cfg)
+    assert not enabled_for({"chat_user_id":99,"fresh_user_id":100},cfg)
+    assert not enabled_for({"chat_user_id":99,"fresh_user_id":None,"account_kind":"local"},cfg)
+    assert enabled_for({},cfg) # malformed identity must not bypass enforcement
+    cfg.fresh_chat_customer_billing_fresh_ids=""
+    assert enabled_for({"chat_user_id":1,"fresh_user_id":100},cfg)
+    cfg.fresh_chat_customer_billing_fresh_ids="not-an-id"
+    with pytest.raises(ChatBillingError):enabled_for({},cfg)
+    cfg.fresh_chat_customer_billing=False
+    assert not enabled_for({},cfg)

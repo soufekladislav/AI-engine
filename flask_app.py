@@ -1075,13 +1075,14 @@ def run_engine():
     payload = parse_engine_request()
     if isinstance(payload, tuple):
         return payload
-    if getattr(g, "trusted_chat", False) and settings.fresh_chat_customer_billing:
-        # Dedicated service identity + verified user mapping. Never use a
-        # browser-supplied Engine account ID, or fall back to free execution.
+    if getattr(g, "trusted_chat", False):
+        # Optional production pilot is scoped to verified central user IDs.
         try:
-            with SessionLocal() as db:
-                g.connector, g.paid_chat_job_id = chat_billing.prepare(
-                    db, payload.context.get("chat_identity"), payload.context.get("chat_request_id"))
+            identity=payload.context.get("chat_identity")
+            if chat_billing.enabled_for(identity,settings):
+                with SessionLocal() as db:
+                    g.connector, g.paid_chat_job_id = chat_billing.prepare(
+                        db, identity, payload.context.get("chat_request_id"))
         except chat_billing.ChatBillingError as exc:
             return json_error(str(exc), exc.status)
     return execute_payload_sync(payload)
@@ -2365,10 +2366,11 @@ def internal_chat_billing():
     with SessionLocal() as db:
         try:
             account = chat_billing.resolve_account(db, body.get('chat_identity'))
+            enabled=chat_billing.enabled_for(body.get('chat_identity'),settings)
         except chat_billing.ChatBillingError as exc:
             return json_error(str(exc),exc.status)
         activity = customer_credit_activity(db, account.id, limit=20)
-        return jsonify(ok=True, billing_enabled=settings.fresh_chat_customer_billing,
+        return jsonify(ok=True, billing_enabled=enabled,
             credits=float(balance(db, account.id)), credit_price_czk=float(credit_price_czk(db)),
             activity=[dict(date=e.created_at.isoformat() if e.created_at else None,
                            type=e.entry_type, credits=float(e.delta_credits)) for e in activity])
