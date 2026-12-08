@@ -16,6 +16,24 @@ class ChatBillingError(Exception):
         self.status = status
 
 
+def enabled_for(identity, settings):
+    """Optional pilot selection: only server-asserted Fresh Account IDs.
+    Empty list with enabled billing means all users. Malformed identities/config
+    fail closed rather than silently bypassing the ledger."""
+    if not settings.fresh_chat_customer_billing:
+        return False
+    raw = settings.fresh_chat_customer_billing_fresh_ids.strip()
+    if not raw:
+        return True
+    ids = {x.strip() for x in raw.split(",")}
+    if any(not x.isascii() or not x.isdecimal() or int(x)<=0 for x in ids):
+        raise ChatBillingError(503,"Invalid Fresh Chat billing pilot configuration")
+    keys = identity_keys(identity) if isinstance(identity,dict) else None
+    if not keys:
+        return True
+    return keys[1] in ids
+
+
 def resolve_account(db, identity):
     keys = identity_keys(identity) if isinstance(identity, dict) else None
     if not keys:
