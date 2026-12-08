@@ -23,7 +23,7 @@ from app import search_tools
 from sqlalchemy.exc import IntegrityError
 from app.models import Job, JobAttempt, JobFeedback, ModelRoute, RuntimeSetting, RoutingDecision, CustomerAccount, Connector, CreditLedger, CreditOrder, JobBilling, ChatUsageUser, AccountEmailVerification, ExternalIdentity, ExternalOrder, AccountTrash, AccountInvitation, AccountAdminState, AdminAccountAudit, FreshKeyAppBinding
 from app.routing_trace import inspect_routes
-from app.diagnostics import report, VERSION
+from app.diagnostics import report, live_manifest, support_bundle, VERSION
 from app.costs import cost_report
 from app.diagnostic_share import current as current_share, authenticated_share, generate as generate_share, refresh as refresh_share, revoke as revoke_share
 from app.capabilities import CODE_RE, MEDIA_CAPABILITIES, definitions, normalize_phrases, assign_task, assign_with_context
@@ -620,10 +620,12 @@ def diagnostics_context(db, token=None, notice=None, error=False):
     # The diagnostics page must remain accessible when collecting the manifest
     # fails, so administrators can rotate/revoke an already issued share.
     share = current_share(db)
-    if share and token and not authenticated_share(db, token):
+    token = token or session.get('diagnostic_share_token')
+    if not share or (token and not authenticated_share(db, token)):
+        session.pop('diagnostic_share_token',None)
         token = None
     try:
-        manifest = report(db)
+        manifest = live_manifest(db)
     except Exception as exc:
         app.logger.error('Diagnostic manifest collection failed: %s', type(exc).__name__)
         manifest = {'engine_version': VERSION,
@@ -656,6 +658,7 @@ def diagnostics_generate():
     with SessionLocal() as db:
         try:
             token, _ = generate_share(db)
+            session['diagnostic_share_token'] = token
             return render_template('diagnostics.html', **diagnostics_context(
                 db, token=token, notice='Vytvořen nový odkaz. Předchozí klíč je zneplatněn.'))
         except Exception as exc:
@@ -670,7 +673,7 @@ def diagnostics_refresh():
     if not admin_post_allowed(): return json_error('Nedůvěryhodný původ formuláře.', 403)
     with SessionLocal() as db:
         try:
-            token = (request.form.get('current_token') or '').strip()
+            token = (request.form.get('current_token') or session.get('diagnostic_share_token') or '').strip()
             if token and authenticated_share(db, token):
                 share = refresh_share(db)
                 return render_template('diagnostics.html', **diagnostics_context(
@@ -678,6 +681,7 @@ def diagnostics_refresh():
             # Browser no longer knows the bearer token (for example after a revisit).
             # Rotate it instead of producing a refreshed snapshot the admin cannot open.
             token, _ = generate_share(db)
+            session['diagnostic_share_token'] = token
             return render_template('diagnostics.html', **diagnostics_context(
                 db, token=token, notice='Manifest aktualizován a vytvořen nový 24hodinový odkaz.'))
         except Exception as exc:
@@ -692,6 +696,7 @@ def diagnostics_revoke():
     if not admin_post_allowed(): return json_error('Nedůvěryhodný původ formuláře.', 403)
     with SessionLocal() as db:
         revoke_share(db)
+        session.pop('diagnostic_share_token', None)
         return render_template('diagnostics.html', **diagnostics_context(
             db, notice='Odkaz byl zneplatněn.'))
 
@@ -702,7 +707,16 @@ def shared_manifest(token):
         share = authenticated_share(db, token)
         if not share:
             return json_error('Odkaz je neplatný nebo vypršel.', 404)
-        response = Response(share.manifest_json, mimetype='application/json; charset=utf-8')
+        try:
+            data = live_manifest(db, section=request.args.get("section","overview"),
+                                 source=request.args.get("source",""), job_id=request.args.get("job_id",""),
+                                 limit=request.args.get("limit",30), offset=request.args.get("offset",0))
+        except (ValueError,TypeError):
+            return json_error("Neplatný filtr nebo sekce manifestu.",400)
+        except Exception as exc:
+            app.logger.error("Live diagnostic failed: %s",type(exc).__name__)
+            return json_error("Diagnostická data nejsou dostupná.",503)
+        response = Response(json.dumps(data,ensure_ascii=False), mimetype='application/json; charset=utf-8')
         response.headers['Cache-Control'] = 'no-store, max-age=0'
         response.headers['Pragma'] = 'no-cache'
         return response
@@ -717,9 +731,16 @@ def shared_bundle(token):
         # Passenger's wsgi.file_wrapper may call fileno() on BytesIO and fail
         # with io.UnsupportedOperation. Send the already materialized bytes as a
         # plain Flask Response instead; this is portable across Passenger/cPanel.
-        payload = bytes(share.bundle_zip or b'')
-        if not payload.startswith(b'PK'):
-            return json_error('Diagnostický ZIP není dostupný. Obnov diagnostický odkaz.', 500)
+        # Explicit source bundle only; live operational details stay in the
+        # bounded JSON branches. Avoid building ZIP on every link creation.
+        try:
+            manifest = report(db,include_jobs=False)
+            manifest["live_overview"] = live_manifest(db)
+            payload = support_bundle(db,manifest=manifest).getvalue()
+            if len(payload)>12*1024*1024:raise ValueError("bundle too large")
+        except Exception as exc:
+            app.logger.error("Diagnostic bundle failed: %s",type(exc).__name__)
+            return json_error("Diagnostický ZIP není dostupný.",503)
         response = Response(payload, status=200, mimetype='application/zip')
         response.headers['Content-Disposition'] = 'attachment; filename="fresh-ai-engine-diagnostics.zip"'
         response.headers['Content-Length'] = str(len(payload))

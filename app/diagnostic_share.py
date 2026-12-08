@@ -1,4 +1,4 @@
-"""24h read-only diagnostic snapshot shared by a high-entropy revocable bearer link."""
+"""24h revocable bearer link to live diagnostics; no stored private snapshot."""
 import hashlib
 import json
 import secrets
@@ -43,7 +43,7 @@ def snapshot(db):
     return data, bundle
 
 def generate(db):
-    data, bundle = snapshot(db)
+    data, bundle = '{}', b''
     token = secrets.token_urlsafe(32)
     now = utcnow()
     row = db.get(DiagnosticShare, 'current')
@@ -66,9 +66,8 @@ def refresh(db):
     row = current(db)
     if not row:
         return None
-    data, bundle = snapshot(db)
-    row.manifest_json = data
-    row.bundle_zip = bundle
+    row.manifest_json = '{}'
+    row.bundle_zip = b''
     row.refreshed_at = utcnow()
     db.commit()
     return row
