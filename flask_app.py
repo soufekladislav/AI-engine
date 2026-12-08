@@ -24,6 +24,7 @@ from sqlalchemy.exc import IntegrityError
 from app.models import Job, JobAttempt, JobFeedback, ModelRoute, RuntimeSetting, RoutingDecision, CustomerAccount, Connector, CreditLedger, CreditOrder, JobBilling, ChatUsageUser, AccountEmailVerification, ExternalIdentity, ExternalOrder, AccountTrash, AccountInvitation, AccountAdminState, AdminAccountAudit, FreshKeyAppBinding
 from app.routing_trace import inspect_routes
 from app.diagnostics import report, live_manifest, support_bundle, VERSION
+from app import diagnostic_events as support_events
 from app.costs import cost_report
 from app.diagnostic_share import current as current_share, authenticated_share, generate as generate_share, refresh as refresh_share, revoke as revoke_share
 from app.capabilities import CODE_RE, MEDIA_CAPABILITIES, definitions, normalize_phrases, assign_task, assign_with_context
@@ -657,7 +658,7 @@ def diagnostics_generate():
     if not admin_post_allowed(): return json_error('Nedůvěryhodný původ formuláře.', 403)
     with SessionLocal() as db:
         try:
-            token, _ = generate_share(db)
+            token, _ = generate_share(db, include_test=request.form.get('include_test')=='1')
             session['diagnostic_share_token'] = token
             return render_template('diagnostics.html', **diagnostics_context(
                 db, token=token, notice='Vytvořen nový odkaz. Předchozí klíč je zneplatněn.'))
@@ -701,6 +702,13 @@ def diagnostics_revoke():
             db, notice='Odkaz byl zneplatněn.'))
 
 
+def test_scope_allowed(share):
+    try:
+        d=json.loads(share.manifest_json or '{}')
+        return isinstance(d,dict) and d.get('test_scope') is True
+    except (ValueError,TypeError):return False
+
+
 @app.get('/diagnostics/share/<token>/manifest.json')
 def shared_manifest(token):
     with SessionLocal() as db:
@@ -710,7 +718,10 @@ def shared_manifest(token):
         try:
             data = live_manifest(db, section=request.args.get("section","overview"),
                                  source=request.args.get("source",""), job_id=request.args.get("job_id",""),
-                                 limit=request.args.get("limit",30), offset=request.args.get("offset",0))
+                                 limit=request.args.get("limit",30), offset=request.args.get("offset",0),
+                                 include_test=test_scope_allowed(share))
+        except PermissionError:
+            return json_error("Odkaz nemá povolený testovací obsah.",403)
         except (ValueError,TypeError):
             return json_error("Neplatný filtr nebo sekce manifestu.",400)
         except Exception as exc:
@@ -747,6 +758,34 @@ def shared_bundle(token):
         response.headers['Cache-Control'] = 'private, no-store, max-age=0'
         response.headers['Pragma'] = 'no-cache'
         return response
+
+
+@app.post('/v1/diagnostics/events')
+def diagnostic_event_ingest():
+    # Metadata-only write, even if the connector has no AI credits. No implicit
+    # Fresh Key binding is created, and no existing app/customer can be impersonated.
+    auth=request.headers.get("Authorization","")
+    if not auth.startswith("Bearer "):return json_error("Unauthorized",401)
+    if request.content_length is None or request.content_length>4096:return json_error("Invalid event size",413)
+    key=auth[7:].strip()
+    if not key:return json_error("Unauthorized",401)
+    with SessionLocal() as db:
+        connector=find_connector(db,key)
+        if not connector or admin_suspended(db,connector.account_id):return json_error("Unauthorized",401)
+        account=db.get(CustomerAccount,connector.account_id)
+        if not account or not account.active:return json_error("Unauthorized",401)
+        binding=db.scalar(select(FreshKeyAppBinding).where(FreshKeyAppBinding.connector_id==connector.id))
+        if not binding:return json_error("App binding required",403)
+        try:
+            created=support_events.ingest(db,connector.id,binding.app_code,request.get_json(silent=True))
+            return jsonify(ok=True,created=created)
+        except (ValueError,TypeError):return json_error("Invalid diagnostic metadata",400)
+        except IntegrityError:
+            db.rollback()
+            return json_error("Event conflict",409)
+        except Exception:
+            db.rollback()
+            return json_error("Diagnostic write unavailable",503)
 
 
 @app.get('/diagnostics/manifest.json')

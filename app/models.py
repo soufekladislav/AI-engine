@@ -540,3 +540,20 @@ class FreshKeySsoCode(Base):
 
 # Register existing additive cost-audit tables before create_all.
 from app.cost_models import ProviderTariffVersion, AttemptCostRecord, JobBillingTerms, JobSettlementRecord  # noqa: E402,F401
+
+
+class DiagnosticAppEvent(Base):
+    """Short-lived operational metadata, scoped to the authenticated connector."""
+    __tablename__ = "diagnostic_app_events"
+    connector_id: Mapped[str] = mapped_column(ForeignKey("connectors.id",ondelete="CASCADE"),primary_key=True)
+    event_id: Mapped[str] = mapped_column(String(36),primary_key=True)
+    app_code: Mapped[str] = mapped_column(String(80),index=True)
+    request_id: Mapped[str | None] = mapped_column(String(36),nullable=True)
+    job_id: Mapped[str | None] = mapped_column(String(36),nullable=True,index=True)
+    kind: Mapped[str] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(20))
+    duration_ms: Mapped[int | None] = mapped_column(Integer,nullable=True)
+    item_count: Mapped[int | None] = mapped_column(Integer,nullable=True)
+    error_category: Mapped[str | None] = mapped_column(String(60),nullable=True)
+    version: Mapped[str | None] = mapped_column(String(50),nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),default=utcnow,index=True)
