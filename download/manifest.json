@@ -1,9 +1,9 @@
 {
-  "version": "0.8.10",
+  "version": "0.8.11",
   "archive": "fresh-ai-engine.zip",
-  "sha256": "10ab684d24c5bce54eef87a603e0dc7645b0427d1b75e9d174ae8fcc871782ac",
+  "sha256": "9126e3e52f02196c1a04f18e01ce582f65a6e76a033f232a0b56ca5f2f9b8120",
   "kind": "source-overlay",
-  "source_commit": "089aa614b5c27a5d7502c6a70dc357446df1def8",
+  "source_commit": "78b9d0c2effdaca4ec6e0de99deed0fb5fc97946",
   "files": [
     "flask_app.py",
     "app/config.py",
@@ -16,6 +16,7 @@
     "app/providers/messages.py",
     "app/diagnostics.py",
     "app/diagnostic_share.py",
+    "app/diagnostic_events.py",
     "app/templates/diagnostics.html",
     "app/developer_api.py",
     "app/chat_usage.py",
