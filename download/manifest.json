@@ -1,9 +1,9 @@
 {
   "version": "0.8.6",
   "archive": "fresh-ai-engine.zip",
-  "sha256": "4300a879223f033e4533ee340f01ff11a4e8abc00b5d067a21ba066f2efdd66f",
+  "sha256": "db2e947d38756a95c229a38d95fe9cc822649913733a93e06d4b0aaf021aa9f4",
   "kind": "source-overlay",
-  "source_commit": "cfcfeb193f86d867a06316c0924064851706cd60",
+  "source_commit": "381931b8af24315c07d42c44c9ee49bec2074cff",
   "files": [
     "flask_app.py",
     "app/config.py",
