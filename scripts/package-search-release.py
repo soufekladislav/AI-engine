@@ -1,10 +1,10 @@
-"""Build the reviewed 0.8.6 source overlay, without secrets or runtime data."""
+"""Build the reviewed current Engine source overlay, without secrets or runtime data."""
 from pathlib import Path
 import hashlib,json,re,zipfile,subprocess
 root=Path(__file__).resolve().parents[1]
-files=["flask_app.py","app/config.py","app/models.py","app/accounts.py","app/engine.py","app/cost_models.py","app/cost_accounting.py","app/search_tools.py","app/providers/messages.py","app/diagnostics.py","app/developer_api.py","app/chat_usage.py","developer_api.md","docs-search-deployment.md"]
+files=["flask_app.py","app/config.py","app/models.py","app/accounts.py","app/engine.py","app/cost_models.py","app/cost_accounting.py","app/search_tools.py","app/providers/messages.py","app/diagnostics.py","app/developer_api.py","app/chat_usage.py","developer_api.md","docs-search-deployment.md","app/chat_billing.py","app/fresh_work.py","app/fresh_key.py","app/templates/account_fresh_key.html","app/templates/account.html","app/templates/account_base.html","docs-chat-billing-pilot.md","docs-fresh-key-work-pilot.md","docs-fresh-account-chat-migration.md",".env.example"]
 version=re.search(r"^VERSION = ['\"]([^'\"]+)['\"]",(root/"app/diagnostics.py").read_text(),re.M).group(1)
-assert version=="0.8.6"
+assert re.fullmatch(r"\d+\.\d+\.\d+",version)
 dest=root/"download";dest.mkdir(exist_ok=True)
 archive=dest/"fresh-ai-engine.zip"
 with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED) as z:
