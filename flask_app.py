@@ -403,6 +403,8 @@ def response_for_job(job, output=None, result=None, billing=None):
         response["search"]=getattr(job,"_fresh_search",None) or trace.get("search") or {"status":"not_requested","calls":0,"provider":None,"cost_usd":0.0,"cost_known":True}
         response["public_search"]=getattr(job,"_fresh_public_search",None)
         response["cost"]["source"]="search_request_and_model_tariff_estimate"
+        query=getattr(job,"_fresh_diagnostic_query",None)
+        if query:response["diagnostic_search_query"]=query
     return response
 
 
@@ -779,6 +781,8 @@ def diagnostic_event_ingest():
         try:
             created=support_events.ingest(db,connector.id,binding.app_code,request.get_json(silent=True))
             return jsonify(ok=True,created=created)
+        except PermissionError:return json_error("Job does not belong to connector",403)
+        except OverflowError:return json_error("Daily diagnostic event limit",429)
         except (ValueError,TypeError):return json_error("Invalid diagnostic metadata",400)
         except IntegrityError:
             db.rollback()

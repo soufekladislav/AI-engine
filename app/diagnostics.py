@@ -248,7 +248,7 @@ def live_manifest(db, section="overview", source="", job_id="", limit=30, offset
               "section": section, "generated_at": now.isoformat(),
               "window": {"from": cutoff.isoformat(), "to": now.isoformat(), "hours": 24},
               "privacy": {"raw_prompts": False, "raw_answers": False, "credentials": False,
-                          "test_scope":bool(include_test),"scope": "Engine jobs and connected application diagnostics; test turns only when explicitly selected"}}
+                          "test_scope":bool(include_test),"test_texts":bool(include_test),"scope": "Engine jobs and connected application diagnostics; test turns only when explicitly selected"}}
     if section == "overview":
         rows = db.execute(select(Job.source, Job.status, func.count(Job.id),
                                 func.sum(Job.estimated_cost_usd)).where(*filters).group_by(Job.source, Job.status)).all()

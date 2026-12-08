@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 import httpx
 from sqlalchemy import select,func,delete
 from app.config import get_settings
-from app.models import Connector,FreshKeyAppBinding,CustomerAccount,DiagnosticAppEvent
+from app.models import Connector,FreshKeyAppBinding,CustomerAccount,DiagnosticAppEvent,JobBilling
 
 def _uuid(value):
     try:return str(uuid.UUID(str(value)))
@@ -34,7 +34,16 @@ def chat_branch(section,source="",job_id="",limit=30,offset=0,include_test=False
         if not isinstance(data,dict) or data.get("ok") is not True:return {"state":"unavailable"}
         # Trusted dedicated peer, but do not relay unexpected top-level keys.
         allowed={"version","sites","public_sources","search","events","runs","pagination","next_offset"}
-        return {"state":"ok",**{k:v for k,v in data.items() if k in allowed}}
+        out={"state":"ok",**{k:v for k,v in data.items() if k in allowed}}
+        if isinstance(out.get("events"),list):
+            # Second independent boundary: never relay test fields on normal links,
+            # even if a future version of the peer accidentally returns them.
+            keys={"source","site_id","request_id","job_id","created_at","stage","status","output_chars",
+                  "card_count","card_urls","internet_configured","search_status","local_source_count","test"}
+            if include_test:keys|={"prompt","answer","test_thread_id","answer_truncated","search_query"}
+            out["events"]=[{k:v for k,v in r.items() if k in keys and (k not in ("prompt","answer","test_thread_id","answer_truncated","search_query") or r.get("test") is True)}
+                           for r in out["events"][:50] if isinstance(r,dict)]
+        return out
     except (httpx.HTTPError,ValueError,TypeError):return {"state":"unavailable"}
 
 def app_registry(db):
@@ -76,11 +85,16 @@ def ingest(db,connector_id,app,data):
     # No app name, account or actor identifier taken from request body.
     if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,79}",app):raise ValueError("Invalid app")
     now=datetime.now(timezone.utc)
+    if d["job_id"]:
+        bill=db.get(JobBilling,d["job_id"])
+        if bill is None or bill.connector_id!=connector_id:raise PermissionError("Job does not belong to connector")
     db.execute(delete(DiagnosticAppEvent).where(DiagnosticAppEvent.created_at<now-timedelta(hours=24)))
     existing=db.get(DiagnosticAppEvent,(connector_id,d["event_id"]))
     if existing:
         db.commit()
         return False
+    count=db.scalar(select(func.count(DiagnosticAppEvent.event_id)).where(DiagnosticAppEvent.connector_id==connector_id)) or 0
+    if count>=10000:raise OverflowError("Daily telemetry limit")
     db.add(DiagnosticAppEvent(connector_id=connector_id,app_code=app,**d))
     db.commit()
     return True

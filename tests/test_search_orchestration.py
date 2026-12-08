@@ -323,6 +323,7 @@ def test_local_event_requires_bound_connector(monkeypatch):
     response=client.post("/v1/diagnostics/events",json=event,headers=headers)
     assert response.status_code==200,response.get_data(as_text=True)
     assert client.post("/v1/diagnostics/events",json=event,headers=headers).get_json()["created"] is False
+    assert client.post("/v1/diagnostics/events",json=dict(event,event_id=str(uuid.uuid4()),job_id=str(uuid.uuid4())),headers=headers).status_code==403
     from app.diagnostic_events import app_events
     with api.SessionLocal() as db:
         rows=app_events(db,"test-diagnostic-app")["events"]
