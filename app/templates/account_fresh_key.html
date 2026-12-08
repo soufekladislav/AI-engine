@@ -9,7 +9,15 @@
   </div>
 </div>
 
-<div class="fk-info"><strong>Fresh Key je zdarma a nevyžaduje kredity.</strong> Slouží jen ke spojení projektů, lidí a společných konektorů.</div>
+<div class="fk-info"><strong>Fresh Key je zdarma a nevyžaduje kredity.</strong> AI spotřebu spravuje jeden kreditový účet AI Engine. Přístup k aplikacím vyžaduje existující ověřený účet.</div>
+<section class="card">
+  <h2>Moje aplikace</h2><p class="muted">Vazby účtů na Fresh Key. Skutečná dostupnost a oprávnění se kontrolují při použití. Chybějící vazba nezakládá nový účet.</p>
+  <div class="fk-compact-list">
+  {% for item in my_apps %}
+    <div class="fk-compact-row"><strong>{{ item.label }}</strong><span class="badge">{{ {'active':'Aktivní','linked':'Propojeno','not_linked':'Není propojeno'}.get(item.state,'Neověřeno') }}</span></div>
+  {% endfor %}
+  </div>
+</section>
 
 {% if notice %}<div class="notice success">
   {% if notice == 'request_sent' %}Návrh byl odeslán do cílové aplikace a čeká na potvrzení.
