@@ -5,7 +5,7 @@
 {% if existing_notice %}<div class="notice" role="status">Tvůj účet Fresh Crackers je nyní propojený s Fresh AI Engine.</div>{% endif %}
 <div class="grid account-metrics metrics metric-links">
   <a class="metric-link" href="/account/costs"><b>{{ '%.2f'|format(balance) }}</b><span>Dostupné kredity</span><small>≈ {{ '%.2f'|format(balance*credit_price) }} Kč · zobrazit provoz →</small></a>
-  <a class="metric-link" href="/account/connectors"><b>{{ connectors|length }}</b><span>Připojené aplikace</span><small>Spravovat konektory →</small></a>
+  <a class="metric-link" href="/account/connectors"><b>{{ connectors|length }}</b><span>API konektory</span><small>Spravovat technické konektory →</small></a>
   <a class="metric-link" href="#orders"><b>{{ remote_orders|length if fresh_identity else orders|length }}</b><span>Objednávky této aplikace</span><small>Přejít na objednávky ↓</small></a>
 </div>
 <div class="grid account-columns">
@@ -36,7 +36,7 @@
     {% endif %}
   </section>
   <section class="panel credit-panel">
-    <h2>Dokoupit kredity</h2>
+    <h2 id="buy-credits">Dokoupit kredity</h2>
     {% if fresh_identity and fresh_enabled %}
       <p class="customer-help">Vyber si počet kreditů. Nejmenší balíček je <strong>1 000 kreditů za 100 Kč</strong>. Objednávku dokončíš v e-shopu Fresh Crackers, kde si také zkontroluješ fakturační údaje a zvolíš způsob platby.</p>
       {% if request.args.get('credit_error')=='minimum' %}<div class="notice warn">Nejmenší objednávka je 1 000 kreditů.</div>{% elif request.args.get('credit_error')=='checkout' %}<div class="notice warn">Pokladnu se nepodařilo připravit. Zkus to prosím znovu.</div>{% endif %}

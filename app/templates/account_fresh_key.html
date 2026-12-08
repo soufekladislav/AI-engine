@@ -4,17 +4,16 @@
 <div class="page-head">
   <div>
     <span class="eyebrow">Fresh Key</span>
-    <h1>Propojení</h1>
-    <p>Jeden řádek = jeden společný projekt napříč Fresh aplikacemi. Pracovní data zůstávají vždy v Lindě, Bobanovi, Edovi, Karlovi a dalších aplikacích.</p>
+    <h1>Moje aplikace a projekty</h1>
+    <p>Jeden účet pro Fresh aplikace. Každý pracovník spravuje svoje data.</p>
   </div>
 </div>
 
-<div class="fk-info"><strong>Fresh Key je zdarma a nevyžaduje kredity.</strong> AI spotřebu spravuje jeden kreditový účet AI Engine. Přístup k aplikacím vyžaduje existující ověřený účet.</div>
 <section class="card">
-  <h2>Moje aplikace</h2><p class="muted">Vazby účtů na Fresh Key. Skutečná dostupnost a oprávnění se kontrolují při použití. Chybějící vazba nezakládá nový účet.</p>
-  <div class="fk-compact-list">
+  <div class="fk-title"><div><h2>Moje aplikace</h2><p class="muted">Propojené účty využívají jeden kreditový zůstatek. Přístup vždy odpovídá účtu a právům v dané aplikaci.</p></div><a href="/account#buy-credits">Kredity a dobíjení →</a></div>
+  <div class="grid two">
   {% for item in my_apps %}
-    <div class="fk-compact-row"><strong>{{ item.label }}</strong><span class="badge">{{ {'active':'Aktivní','linked':'Propojeno','not_linked':'Není propojeno'}.get(item.state,'Neověřeno') }}</span></div>
+    <div class="fk-compact-row"><strong>{{ item.label }}</strong><span>{{ {'active':'Aktivní','linked':'Propojeno','not_linked':'Není propojeno'}.get(item.state,'Neověřeno') }}</span></div>
   {% endfor %}
   </div>
 </section>
@@ -31,7 +30,7 @@
 {% if error %}<div class="notice error">{{ error }}</div>{% endif %}
 
 {% if merge_suggestions %}
-<section class="card fk-repair">
+<details class="card fk-repair"><summary><strong>Pokročilé: možné duplicitní projekty ({{ merge_suggestions|length }})</strong></summary>
   <div><h2>Doporučená oprava</h2><p class="muted">Fresh Key našel projekty se stejnou webovou adresou, které jsou vedené ve více Propojeních.</p></div>
   {% for item in merge_suggestions %}
   <div class="fk-repair-row">
@@ -42,11 +41,11 @@
     </form>
   </div>
   {% endfor %}
-</section>
+</details>
 {% endif %}
 
 <section class="card">
-  <div class="fk-title"><div><h2>Propojené projekty</h2><p class="muted">Název projektu se může v jednotlivých aplikacích lišit.</p></div><span class="badge">{{ links|length }}</span></div>
+  <div class="fk-title"><div><h2>Moje projekty</h2><p class="muted">Název projektu se může v jednotlivých aplikacích lišit.</p></div><span class="badge">{{ links|length }}</span></div>
   <div class="fk-list">
   {% for p in links %}
     {% set pending = p.link_requests|selectattr('status','equalto','pending')|list %}
@@ -137,7 +136,7 @@
         </div>
 
         <div class="fk-connections">
-          <div><h3>Konektory</h3><p class="muted">Meta, LinkedIn a Google Business se sdílejí na úrovni tohoto Propojení.</p></div>
+          <div><h3>Externí konektory</h3><p class="muted">Meta, LinkedIn a Google Business pro tento projekt.</p></div>
           <div class="fk-provider-actions">{% for code,provider in providers.items() %}{% if provider.configured %}<form method="post" action="/account/fresh-key/links/{{ p.id }}/oauth/{{ code }}"><button type="submit" class="secondary">+ {{ provider.label }}</button></form>{% endif %}{% endfor %}</div>
         </div>
         {% if p.connections %}<div class="fk-compact-list">{% for c in p.connections %}<div class="fk-compact-row"><span><strong>{{ c.account_name }}</strong><small>{{ c.provider }} · {{ c.asset_type }} · {{ c.status }}</small></span><form method="post" action="/account/fresh-key/connections/{{ c.id }}/disconnect"><button class="secondary" type="submit">Odpojit</button></form></div>{% endfor %}</div>{% endif %}
