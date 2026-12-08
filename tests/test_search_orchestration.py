@@ -262,6 +262,10 @@ def test_live_diagnostics_is_bounded_and_current(monkeypatch):
     assert res.status_code==200 and res.get_json()["jobs"][0]["id"]==ids[2]
     assert "no-store" in res.headers["Cache-Control"]
     assert client.get("/diagnostics/manifest.json?key="+token+"&section=invalid").status_code==400
+    # Revocation must immediately invalidate every branch, not just overview.
+    from app.diagnostic_share import revoke
+    with api.SessionLocal() as db:revoke(db)
+    assert client.get("/diagnostics/manifest.json?key="+token+"&section=errors").status_code==404
 
 def test_search_observation_public_projection():
     plan=s.plan_operation("Najdi autoservis v Duchcově",{},"chat.auto")

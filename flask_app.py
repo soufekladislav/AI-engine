@@ -621,7 +621,8 @@ def diagnostics_context(db, token=None, notice=None, error=False):
     # fails, so administrators can rotate/revoke an already issued share.
     share = current_share(db)
     token = token or session.get('diagnostic_share_token')
-    if share and token and not authenticated_share(db, token):
+    if not share or (token and not authenticated_share(db, token)):
+        session.pop('diagnostic_share_token',None)
         token = None
     try:
         manifest = live_manifest(db)

@@ -603,11 +603,14 @@ def diagnostic_observation(plan,state,public,context):
     rows=[evidence(r,"advisor") for r in local[:8]]
     rows += [evidence(r,"web" if r.get("source_kind")=="web" else "own") for r in public.get("results",[])[:12] if isinstance(r,dict)]
     rid=context.get("chat_request_id")
+    site=app.get("site",{}) if isinstance(app,dict) else {}
+    site_url=safe_url(site.get("url")) if isinstance(site,dict) else None
     return {"status":state["status"],"provider":state["provider"],"calls":state["calls"],
             "cost_usd":state["cost_usd"],"cost_known":state["cost_known"],
             "requested":bool(plan["wanted"]),"reason":plan.get("decision_reason"),
             "intent_signals":plan.get("intent_signals",{}),
             "own_count":len(local)+len(plan.get("own",[])),"external_count":len(state["results"]),
             "discarded_count":state.get("discarded_count",0),"sources":[r for r in rows if r],
+            "site_origin":url_origin(site_url) if site_url else None,
             "request_id":rid if isinstance(rid,str) and re.fullmatch(r"[0-9a-fA-F-]{36}",rid) else None,
             "query_recorded":False,"raw_answer_recorded":False}

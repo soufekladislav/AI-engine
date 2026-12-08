@@ -764,6 +764,7 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
         return job
 
     search_state=None
+    search_observation=None
     search_cost=0.0
     if search_mode:
         plan=search_tools.plan_operation(prompt,context,job.operation)
@@ -773,7 +774,10 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
         context["public_search"]=public
         job._fresh_public_search=public
         job._fresh_search=search_tools.summary(search_state)
-        search_observation=search_tools.diagnostic_observation(plan,search_state,public,context)
+        try:
+            search_observation=search_tools.diagnostic_observation(plan,search_state,public,context)
+        except Exception:
+            search_observation={"status":search_state["status"],"reason":"observation_failed"}
         no_domain_evidence=bool(job.operation=="chat.auto" and (plan.get("target_domain") or plan.get("subject")) and plan["wanted"] and not public["results"] and not plan.get("profiles") and not plan.get("local_match"))
         if plan["search_only"] or no_domain_evidence:
             success=search_state["status"] in ("ok","empty")
@@ -804,6 +808,17 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
             job._fresh_output=output if success else None
             job._fresh_result=public if job.operation=="search.web" and success else (output if success else None)
             return job
+    if not search_mode and isinstance(context.get("public_search"),dict):
+        # Record why no external search operation reached the Engine as well.
+        # This is diagnostic only; it never schedules a provider call.
+        try:
+            public=context["public_search"]
+            plan=search_tools.plan_operation(prompt,context,job.operation)
+            if plan["wanted"]:plan["decision_reason"]="client_search_not_enabled"
+            state={"status":public.get("external_status","not_requested"),"provider":None,"calls":0,"cost_usd":0.0,"cost_known":True,"results":[]}
+            search_observation=search_tools.diagnostic_observation(plan,state,public,context)
+        except Exception:
+            search_observation={"status":"not_requested","reason":"observation_failed"}
     remaining_budget=None if job.max_cost_usd is None else max(0.0,float(job.max_cost_usd)-search_cost)
     try:
         trace = inspect_routes(
@@ -835,7 +850,8 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
     saved_trace = _load_json(decision.trace_json, {})
     trace["task_assignment"] = saved_trace.get("task_assignment", {"source": "legacy_job", "capability": job.task_type})
     trace["operation"] = saved_trace.get("operation") or job.operation
-    if search_state is not None:trace.update(search=job._fresh_search,search_observation=search_observation,execution_mode="search+model" if search_state["calls"] else "model-only")
+    if search_state is not None:trace.update(search=job._fresh_search,execution_mode="search+model" if search_state["calls"] else "model-only")
+    if search_observation is not None:trace["search_observation"]=search_observation
     _record_contract_trace(trace, contract, validated=False, repaired=False, provider_calls=0)
     decision.trace_json = json.dumps(trace, ensure_ascii=False)
     db.commit()
