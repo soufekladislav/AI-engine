@@ -21,3 +21,6 @@ Exact identified websites may be read directly through the Engine's bounded publ
 
 
 0.8.6: explicit category selection and location replacement, focused public query with existing budget, correction of previous bad results. Filter candidate evidence on selected category/location before synthesis; provider cost still recorded. No multi-search or new model call. Bounded Czech language rules; live acceptance still required.
+
+
+8.12.2026 branch: general service delegation intent and related user-only context, real service-product evidence to suppress external lookup; 2–3 relevant choices only when available, direct advice otherwise. No new paid step, no billing changes, no release version bump before coordinated merge.

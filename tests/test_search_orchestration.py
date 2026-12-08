@@ -214,3 +214,20 @@ def test_changed_locality_replaces_old_location():
     assert p["wanted"] and "Duchcově" in p["query"] and "Teplic" not in p["query"]
     assert s.focus_relevant({"title":"Sauna Duchcov"},p)
     assert not s.focus_relevant({"title":"Sauna Aquacentrum Teplice"},p)
+
+
+def test_delegated_service_request_and_own_product_evidence():
+    h=[{"role":"user","content":"Potřebuji někomu předat práci na sociálních sítích."}]
+    assert s.plan_operation(h[0]["content"],{},"chat.auto")["wanted"]
+    q="Vím co dělám, jen potřebuji někoho, kdo prostě bude dělat sítě."
+    p=s.plan_operation(q,{"conversation":h},"chat.auto")
+    assert p["wanted"] and "sociálních" in p["query"]
+    product={"title":"Obsahový specialista","excerpt":"Příspěvky na sociální sítě","type":"product"}
+    c={"channel":"fresh-advisor","conversation":h,"application_context":{"sources":[product]}}
+    assert not s.plan_operation(q,c,"chat.auto")["wanted"]
+    c["application_context"]["sources"]=[dict(product,type="post")]
+    assert s.plan_operation(q,c,"chat.auto")["wanted"]
+    c["application_context"]["sources"]=[{"title":"Strategie firmy","excerpt":"Práce specialisty","type":"product"}]
+    assert s.plan_operation(q,c,"chat.auto")["wanted"]
+    assert not s.plan_operation("Jak funguje plánování obsahu?",{},"chat.auto")["wanted"]
+    assert not s.plan_operation(q,{"conversation":h,"attachments":[{"text":"private"}]},"chat.auto")["wanted"]
