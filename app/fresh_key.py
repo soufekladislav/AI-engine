@@ -2542,7 +2542,7 @@ def account_fresh_key():
             local = db.get(FreshKeyLocalProject, lp["id"])
             lp["candidate_links"] = [{"id": x.id, "name": x.name, "website_url": x.website_url} for x in (_matching_links_for_local(db, identity.id, local) if local else [])]
             lp["app_label"] = APP_LABELS.get(lp.get("app_code", ""), str(lp.get("app_code") or "").title())
-        selected_id = str(request.args.get("link") or request.args.get("project") or (links[0]["id"] if links else ""))
+        selected_id = str(request.args.get("link") or request.args.get("project") or "")
         selected_local_id = str(request.args.get("local") or "")
         connections = list_project_connections(db, identity.id, selected_id) if selected_id else []
         members = list_project_members(db, identity.id, selected_id) if selected_id else []

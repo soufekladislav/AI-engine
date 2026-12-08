@@ -58,6 +58,8 @@ def inventory(db,account_id,check_live=False,chat_session=False):
     codes={b.app_code for b in bindings}
     if "chat" in codes:
         codes.add("fresh-chat")
+    if "webbooster" in codes:
+        codes.add("boban")
     try:
         central_user(db,account_id)
         codes.add("freshcrackers")

@@ -44,6 +44,7 @@ from app.account_finance import account_finance, accounts_finance_overview
 from app.fx_cnb import refresh_cnb_fx, fx_status
 from app.chat_usage import accept_chat_identity, chat_user_summary, sync_chat_users, account_usage_report
 from app import chat_billing, fresh_work
+from app import fresh_key as fresh_key_module
 from app.cost_models import JobSettlementRecord
 from app.accounts import authenticate, create_account, create_connector, rotate_connector, delete_connector, find_connector, balance, create_order, mark_order_paid, bind_job, credit_price_czk, credit_setting, credits_per_usd, verification_token, verify_email_token, is_verified, password_reset_token, reset_password, manually_verify_account
 from app.database_admin import test_connection, migrate_current, save_env_database
@@ -2248,6 +2249,65 @@ def admin_accounts_orders():
         app.logger.exception('Admin orders sync failed')
         return render_template('admin_account_orders.html',orders=[],page=page,has_more=False,
             error='Objednávky se nyní nepodařilo načíst z e-shopu. Stav objednávek zde neměň.',source=''),503
+
+
+@app.post('/v1/internal/chat/account/bootstrap')
+@require_api_key
+def internal_chat_account_bootstrap():
+    """Only trusted Chat backend, independently verified Fresh Account profile."""
+    if not getattr(g,'trusted_chat',False):
+        return json_error('Dedicated Chat service key required',403)
+    body=request.get_json(silent=True) or {}
+    identity=body.get('chat_identity') if isinstance(body,dict) else None
+    from app.chat_usage import identity_keys
+    keys=identity_keys(identity) if isinstance(identity,dict) else None
+    if not keys or keys[1]=='local':
+        return json_error('Verified Fresh Account required',403)
+    key, external_id=keys
+    if not fresh_account.configured():
+        return json_error('Fresh Account unavailable',503)
+    try:
+        remote=fresh_account.profile(external_id)
+        if not isinstance(remote,dict) or str(remote.get('user_id') or '')!=external_id or remote.get('verified') is not True:
+            return json_error('Fresh Account identity not verified',403)
+    except fresh_account.FreshAccountError:
+        return json_error('Fresh Account verification unavailable',503)
+    with SessionLocal() as db:
+        try:
+            previous=db.get(ChatUsageUser,key)
+            if previous and previous.fresh_user_id not in ('local',external_id):
+                return json_error('Chat identity conflict',409)
+            from app.models import FreshKeyIdentity, FreshKeyIdentityBinding
+            binding=db.scalar(select(FreshKeyIdentityBinding).where(
+                FreshKeyIdentityBinding.app_code=='fresh-chat',
+                FreshKeyIdentityBinding.external_user_id==key[5:]))
+            if binding:
+                ident=db.get(FreshKeyIdentity,binding.identity_id)
+                linked=db.get(ExternalIdentity,ident.engine_account_id) if ident and ident.engine_account_id else None
+                if not linked or linked.provider!='freshcrackers' or linked.external_user_id!=external_id:
+                    return json_error('Fresh Key binding conflict',409)
+            account=_link_fresh_identity(db,remote,allow_create=True)
+            if not account.active or admin_suspended(db,account.id):
+                return json_error('AI Engine account is unavailable',403)
+            ident=fresh_key_module.ensure_identity_for_customer(db,account)
+            if not ident.active:
+                return json_error('Fresh Key identity is inactive',403)
+            other=db.scalar(select(FreshKeyIdentityBinding).where(
+                FreshKeyIdentityBinding.identity_id==ident.id,
+                FreshKeyIdentityBinding.app_code=='fresh-chat'))
+            if other and other.external_user_id!=key[5:]:
+                return json_error('Another Chat account is already linked',409)
+            if not binding:
+                db.add(FreshKeyIdentityBinding(identity_id=ident.id,app_code='fresh-chat',external_user_id=key[5:]))
+            if previous and previous.fresh_user_id=='local':
+                previous.fresh_user_id=external_id
+            db.commit()
+            return jsonify(ok=True,account_id=account.id,identity_id=ident.id)
+        except FreshAccountLinkRequired:
+            return json_error('Link the existing AI Engine account first',409)
+        except (ValueError,PermissionError,RuntimeError,IntegrityError):
+            db.rollback()
+            return json_error('Account linkage requires review',409)
 
 
 @app.post('/v1/internal/chat/apps')
