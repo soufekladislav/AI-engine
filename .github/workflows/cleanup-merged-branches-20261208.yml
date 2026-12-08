@@ -1,0 +1,54 @@
+name: One-time audited merged branch cleanup
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/cleanup-merged-branches-20261208.yml']
+permissions:
+  contents: write
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Preserve verified release checkpoints and remove only unchanged merged refs
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          # Never move existing checkpoints. Abort before deleting on mismatched tag.
+          while read -r tag sha; do
+            git merge-base --is-ancestor "$sha" "$GITHUB_SHA"
+            current="$(git ls-remote --tags origin "refs/tags/$tag" | cut -f1)"
+            if [ -z "$current" ]; then
+              git push origin "$sha:refs/tags/$tag"
+            elif [ "$current" != "$sha" ]; then
+              echo "Checkpoint differs: $tag"; exit 1
+            fi
+          done <<'CHECKPOINTS'
+          checkpoint/engine-0.8.8-20261208 ddbc48646360b00cbf52b228dde56d9d90782cf7
+          checkpoint/engine-0.8.7-20261208 0ad892a1fa68e6515bdddc0ab6707c0684ba4d11
+          checkpoint/engine-0.8.6-20261207 60b56bd9d911a558167445dc4c127000a78dba46
+          CHECKPOINTS
+          # Explicit audited branch + expected SHA allowlist. No wildcard deletion.
+          # Runtime ancestry + lease prevent deleting any new unmerged work.
+          while read -r branch sha; do
+            test "$branch" != main
+            current="$(git ls-remote --heads origin "refs/heads/$branch" | cut -f1)"
+            if [ -z "$current" ]; then echo "Already absent: $branch"; continue; fi
+            if [ "$current" != "$sha" ] || ! git merge-base --is-ancestor "$sha" "$GITHUB_SHA"; then
+              echo "Retained changed or unmerged ref: $branch"; continue
+            fi
+            git push --force-with-lease="refs/heads/$branch:$sha" origin ":refs/heads/$branch"
+          done <<'AUDITED_REFS'
+          feat/central-search-orchestration 0802851f1aa6a71a692a4ee83757d3e644c95e1d
+          feat/chat-account-usage-report cac197d8e3ed6fa18fff3cbbf58b06f470b4a89b
+          feature/advisor-customer-need-and-choices a20aa380d07b7b25890f319ca6a0ac375b750efb
+          fix/automatic-research 4b03e38a49ac19d05bfe04289c0e286bc1760dfb
+          fix/domain-search-evidence b542e87bb9855d8132a2ddaf6a130c1631812e29
+          fix/fresh-key-account-rollout-20261208 af8745e7fac0b023759efdb2c7d90ca720cbaa3b
+          fix/paid-chat-pilot-20261208 bdcb3339d7fb8717bbe34c5ff4ec96d5c6dd93a8
+          p0/chat-customer-billing-20261207 ba0ca9b23adfd9c3d134453cb6793980eac0ba46
+          p0/fresh-key-work-gateway-20261207 cddfd4f2a89039ac618c51d2d05503f5cdb34814
+          AUDITED_REFS
