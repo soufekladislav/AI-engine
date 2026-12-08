@@ -773,6 +773,7 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
         context["public_search"]=public
         job._fresh_public_search=public
         job._fresh_search=search_tools.summary(search_state)
+        search_observation=search_tools.diagnostic_observation(plan,search_state,public,context)
         no_domain_evidence=bool(job.operation=="chat.auto" and (plan.get("target_domain") or plan.get("subject")) and plan["wanted"] and not public["results"] and not plan.get("profiles") and not plan.get("local_match"))
         if plan["search_only"] or no_domain_evidence:
             success=search_state["status"] in ("ok","empty")
@@ -785,7 +786,7 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
                 success=True
             decision=db.get(RoutingDecision,job.id)
             trace=_load_json(decision.trace_json,{})
-            trace.update(search=job._fresh_search,execution_mode="search-only",provider_calls=search_state["calls"],fallback_used=False)
+            trace.update(search=job._fresh_search,search_observation=search_observation,execution_mode="search-only",provider_calls=search_state["calls"],fallback_used=False)
             decision.trace_json=_payload_text(trace)
             job.status="completed" if success else "failed"
             job.error=None if success else "search_"+search_state["status"]
@@ -834,7 +835,7 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
     saved_trace = _load_json(decision.trace_json, {})
     trace["task_assignment"] = saved_trace.get("task_assignment", {"source": "legacy_job", "capability": job.task_type})
     trace["operation"] = saved_trace.get("operation") or job.operation
-    if search_state is not None:trace.update(search=job._fresh_search,execution_mode="search+model" if search_state["calls"] else "model-only")
+    if search_state is not None:trace.update(search=job._fresh_search,search_observation=search_observation,execution_mode="search+model" if search_state["calls"] else "model-only")
     _record_contract_trace(trace, contract, validated=False, repaired=False, provider_calls=0)
     decision.trace_json = json.dumps(trace, ensure_ascii=False)
     db.commit()

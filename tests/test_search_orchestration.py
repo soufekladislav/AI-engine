@@ -231,3 +231,44 @@ def test_delegated_service_request_and_own_product_evidence():
     assert s.plan_operation(q,c,"chat.auto")["wanted"]
     assert not s.plan_operation("Jak funguje plánování obsahu?",{},"chat.auto")["wanted"]
     assert not s.plan_operation(q,{"conversation":h,"attachments":[{"text":"private"}]},"chat.auto")["wanted"]
+
+def test_live_diagnostics_is_bounded_and_current(monkeypatch):
+    from datetime import datetime,timezone,timedelta
+    import flask_app as api
+    from app.models import Job,RoutingDecision
+    from app.diagnostics import live_manifest
+    from app.diagnostic_share import generate,authenticated_share
+    from sqlalchemy import select
+    now=datetime.now(timezone.utc)
+    ids=[str(uuid.uuid4()) for _ in range(3)]
+    with api.SessionLocal() as db:
+        token,_=generate(db)
+        assert authenticated_share(db,token)
+        for i,ident in enumerate(ids[:2]):
+            db.add(Job(id=ident,source="diagnostic-test",status="completed",prompt_hash="x"*64,prompt_payload="PRIVATE_SENTINEL",response_payload="PRIVATE_ANSWER",created_at=now-timedelta(hours=25 if i else 1),operation="chat.auto"))
+        db.commit()
+        first=live_manifest(db,source="diagnostic-test",now=now)
+        assert first["total_jobs"]==1
+        db.add(Job(id=ids[2],source="diagnostic-test",status="failed",prompt_hash="x"*64,created_at=now-timedelta(seconds=1),operation="chat.auto"))
+        db.commit()
+        assert live_manifest(db,source="diagnostic-test",now=now)["total_jobs"]==2
+        listing=live_manifest(db,section="jobs",source="diagnostic-test",limit=1,now=now)
+        assert len(listing["jobs"])==1 and listing["pagination"]["next_offset"]==1
+        assert live_manifest(db,section="job",job_id=ids[1],now=now)["job"] is None
+        assert "PRIVATE_" not in json.dumps(live_manifest(db,section="job",job_id=ids[0],now=now))
+    client=api.app.test_client()
+    assert client.get("/diagnostics/manifest.json?key=wrong").status_code==404
+    res=client.get("/diagnostics/manifest.json?key="+token+"&section=errors&source=diagnostic-test")
+    assert res.status_code==200 and res.get_json()["jobs"][0]["id"]==ids[2]
+    assert "no-store" in res.headers["Cache-Control"]
+    assert client.get("/diagnostics/manifest.json?key="+token+"&section=invalid").status_code==400
+
+def test_search_observation_public_projection():
+    plan=s.plan_operation("Najdi autoservis v Duchcově",{},"chat.auto")
+    state={"status":"ok","provider":"deepseek","calls":1,"cost_usd":.001,"cost_known":True,"results":[{}],"discarded_count":2}
+    public={"results":[{"title":"Public source","url":"https://example.test/article?ref=tracking","source_kind":"web","excerpt":"PRIVATE_SENTINEL","lookup_id":"1"}]}
+    o=s.diagnostic_observation(plan,state,public,{"conversation":[{"role":"user","content":"PRIVATE_SENTINEL"}]})
+    assert o["requested"] and o["reason"]=="missing_evidence"
+    assert o["discarded_count"]==2
+    assert o["sources"][0]["url"]=="https://example.test/article"
+    assert "PRIVATE_SENTINEL" not in json.dumps(o)
