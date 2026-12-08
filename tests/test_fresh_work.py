@@ -1,0 +1,59 @@
+import os
+import uuid
+import pytest
+
+
+def test_gateway_bound_account_and_approval(monkeypatch):
+    if not os.getenv("DATABASE_URL","").startswith("sqlite:"):
+        pytest.skip("disposable SQLite database required")
+    import flask_app as engine
+    from app.models import CustomerAccount, FreshKeyIdentity, FreshKeyIdentityBinding, ExternalIdentity
+    from app.accounts import manually_verify_account
+    from app import fresh_work
+    monkeypatch.setattr(engine.settings,"fresh_key_work_enabled",True)
+    monkeypatch.setattr(engine.settings,"fresh_key_approval_secret","test-only-approval-"+"x"*40)
+    monkeypatch.setattr(engine.settings,"fresh_chat_engine_key","test-fresh-work-chat-key")
+    accounts=[]
+    with engine.SessionLocal() as db:
+        for i in (89011,89012):
+            row=CustomerAccount(email=f"gateway-{i}@example.test",password_hash="external:test")
+            db.add(row);db.flush();aid=row.id
+            db.add(ExternalIdentity(account_id=aid,provider="freshcrackers",external_user_id=str(i)))
+            ident=FreshKeyIdentity(email=row.email,email_verified=True,engine_account_id=aid)
+            db.add(ident);db.flush()
+            if i==89011:
+                db.add(FreshKeyIdentityBinding(identity_id=ident.id,app_code="ema",external_user_id="123"))
+            db.commit()
+            manually_verify_account(db,aid)
+            accounts.append(aid)
+    calls=[]
+    def post(path,body):
+        calls.append((path,body))
+        assert body["external_user_id"]=="123"
+        if path.endswith("/account"):
+            return {"ok":True,"registered":True}
+        if body["operation"]=="tasks.create":
+            assert body["approved"] is True
+            return {"ok":True,"task":{"id":42}}
+        return {"ok":True,"items":[]}
+    monkeypatch.setattr(fresh_work,"post_ema",post)
+    client=engine.app.test_client()
+    headers={"Authorization":"Bearer test-fresh-work-chat-key"}
+    def identity(i):
+        return {"chat_identity":{"chat_user_id":i,"fresh_user_id":i}}
+    first=identity(89011);second=identity(89012)
+    listing=client.post("/v1/internal/chat/apps",json=first,headers=headers)
+    assert listing.status_code==200
+    assert next(x for x in listing.json["apps"] if x["code"]=="ema")["state"]=="active"
+    read=dict(first,operation="ema.tasks.list",arguments={})
+    assert client.post("/v1/internal/chat/work/read",json=read,headers=headers).status_code==200
+    assert client.post("/v1/internal/chat/work/read",json=dict(second,operation="ema.tasks.list"),headers=headers).status_code==403
+    args={"organization_id":1,"title":"Test"}
+    proposal=dict(first,operation="ema.tasks.create",arguments=args,request_id=str(uuid.uuid4()))
+    result=client.post("/v1/internal/chat/work/propose",json=proposal,headers=headers)
+    assert result.status_code==200,result.json
+    token=result.json["approval_token"]
+    assert not any(b.get("approved") for _,b in calls)
+    assert client.post("/v1/internal/chat/work/approve",json=dict(second,approval_token=token),headers=headers).status_code==403
+    assert client.post("/v1/internal/chat/work/approve",json=dict(first,approval_token=token+"x"),headers=headers).status_code==403
+    assert client.post("/v1/internal/chat/work/approve",json=dict(first,approval_token=token),headers=headers).json["task"]["id"]==42

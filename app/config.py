@@ -78,6 +78,10 @@ class Settings(BaseSettings):
     customer_session_secret: str = "change-this-customer-session-secret"
 
     # Fresh Key: shared identity/project/OAuth broker used by Linda, Boban and other Fresh apps.
+    fresh_key_work_enabled: bool = False
+    fresh_key_ema_origin: str = ""
+    fresh_key_ema_service_secret: str = ""
+    fresh_key_approval_secret: str = ""
     fresh_key_encryption_key: str = ""
     fresh_key_public_origin: str = "https://aiengine.freshcrackers.cz"
     fresh_key_allowed_return_hosts: str = ".freshcrackers.cz"
