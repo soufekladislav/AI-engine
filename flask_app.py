@@ -43,6 +43,8 @@ from app.admin_customers import initialize_trash, audit, trash_account, purge_tr
 from app.account_finance import account_finance, accounts_finance_overview
 from app.fx_cnb import refresh_cnb_fx, fx_status
 from app.chat_usage import accept_chat_identity, chat_user_summary, sync_chat_users, account_usage_report
+from app import chat_billing
+from app.cost_models import JobSettlementRecord
 from app.accounts import authenticate, create_account, create_connector, rotate_connector, delete_connector, find_connector, balance, create_order, mark_order_paid, bind_job, credit_price_czk, credit_setting, credits_per_usd, verification_token, verify_email_token, is_verified, password_reset_token, reset_password, manually_verify_account
 from app.database_admin import test_connection, migrate_current, save_env_database
 from app.mailer import smtp_config, send_email, save_env_secret
@@ -940,15 +942,28 @@ def execute_payload_sync(payload: EngineRequest):
             payload.source = 'fresh-chat'
             payload.context['_chat_memory_verified'] = True
             accept_chat_identity(db, payload)
-        job = create_job(db, payload)
+        paid_chat_job_id = getattr(g, "paid_chat_job_id", None)
+        if paid_chat_job_id:
+            if db.get(Job, paid_chat_job_id):
+                return json_error("Request already recorded; do not repeat",409)
+            try:
+                job = create_job(db, payload, job_id=paid_chat_job_id, claim_sync=True)
+            except IntegrityError:
+                db.rollback()
+                return json_error("Request already recorded; do not repeat",409)
+        else:
+            job = create_job(db, payload)
         if getattr(g, "connector", None):
             connector = db.get(Connector, g.connector["id"])
             try:
                 bind_job(db, job.id, connector, reserve)
             except ValueError:
                 db.rollback()
-                db.delete(db.get(Job, job.id))
-                db.commit()
+                if paid_chat_job_id:
+                    fail_job_safely(db, db.get(Job, paid_chat_job_id), "chat_reserve_rejected")
+                else:
+                    db.delete(db.get(Job, job.id))
+                    db.commit()
                 return json_error("Insufficient credits after concurrent reservation", 402)
         try:
             job = execute_job(db, job)
@@ -959,6 +974,13 @@ def execute_payload_sync(payload: EngineRequest):
         if output is None:
             output = job.response_payload
         result = getattr(job, "_fresh_result", None)
+        if paid_chat_job_id and not db.get(JobSettlementRecord, job.id):
+            try:
+                from app.cost_accounting import atomic_settle_job
+                atomic_settle_job(db, job)
+            except Exception:
+                db.rollback()
+                return json_error("Chat billing not confirmed; do not retry",502)
         bill = db.get(JobBilling, job.id)
         billing = {
             "billing_applied": bool(bill),
@@ -1013,7 +1035,7 @@ def execute_search_sync(payload):
         payload.source="fresh-chat"
         payload.context["_chat_memory_verified"]=True
         scope="trusted-chat"
-    job_id=str(uuid.uuid5(uuid.NAMESPACE_URL,"fresh-engine-search-v1:"+scope+":"+rid))
+    job_id=getattr(g,"paid_chat_job_id",None) or str(uuid.uuid5(uuid.NAMESPACE_URL,"fresh-engine-search-v1:"+scope+":"+rid))
     with SessionLocal() as db:
         if trusted:accept_chat_identity(db,payload)
         if db.get(Job,job_id):return json_error("Request already recorded; do not repeat",409)
@@ -1052,12 +1074,23 @@ def run_engine():
     payload = parse_engine_request()
     if isinstance(payload, tuple):
         return payload
+    if getattr(g, "trusted_chat", False) and settings.fresh_chat_customer_billing:
+        # Dedicated service identity + verified user mapping. Never use a
+        # browser-supplied Engine account ID, or fall back to free execution.
+        try:
+            with SessionLocal() as db:
+                g.connector, g.paid_chat_job_id = chat_billing.prepare(
+                    db, payload.context.get("chat_identity"), payload.context.get("chat_request_id"))
+        except chat_billing.ChatBillingError as exc:
+            return json_error(str(exc), exc.status)
     return execute_payload_sync(payload)
 
 
 @app.post("/v1/engine/jobs")
 @require_api_key
 def queue_job():
+    if getattr(g, "trusted_chat", False) and settings.fresh_chat_customer_billing:
+        return json_error("Paid Fresh Chat requests must use /v1/engine/run", 403)
     payload = parse_engine_request()
     if isinstance(payload, tuple):
         return payload
@@ -2215,6 +2248,26 @@ def admin_accounts_orders():
         app.logger.exception('Admin orders sync failed')
         return render_template('admin_account_orders.html',orders=[],page=page,has_more=False,
             error='Objednávky se nyní nepodařilo načíst z e-shopu. Stav objednávek zde neměň.',source=''),503
+
+
+@app.post('/v1/internal/chat/billing')
+@require_api_key
+def internal_chat_billing():
+    if not getattr(g, 'trusted_chat', False):
+        return json_error('Dedicated Chat service key required',403)
+    body = request.get_json(silent=True) or {}
+    if not isinstance(body, dict):
+        return json_error('Invalid identity',422)
+    with SessionLocal() as db:
+        try:
+            account = chat_billing.resolve_account(db, body.get('chat_identity'))
+        except chat_billing.ChatBillingError as exc:
+            return json_error(str(exc),exc.status)
+        activity = customer_credit_activity(db, account.id, limit=20)
+        return jsonify(ok=True, billing_enabled=settings.fresh_chat_customer_billing,
+            credits=float(balance(db, account.id)), credit_price_czk=float(credit_price_czk(db)),
+            activity=[dict(date=e.created_at.isoformat() if e.created_at else None,
+                           type=e.entry_type, credits=float(e.delta_credits)) for e in activity])
 
 
 @app.get('/v1/internal/chat/usage')

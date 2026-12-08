@@ -51,7 +51,7 @@ def _declared_contract(req: EngineRequest) -> dict | None:
     return req.output_contract.model_dump(by_alias=True, exclude_none=True)
 
 
-def create_job(db, req: EngineRequest, job_id=None) -> Job:
+def create_job(db, req: EngineRequest, job_id=None, claim_sync=False) -> Job:
     s = get_settings()
     prompt_hash = hashlib.sha256(req.prompt.encode("utf-8")).hexdigest()
     preview = "[private chat request]" if req.source == "fresh-chat" or req.operation in search_tools.SEARCH_OPERATIONS else req.prompt[: s.log_preview_chars]
@@ -85,7 +85,7 @@ def create_job(db, req: EngineRequest, job_id=None) -> Job:
     contract_meta = contract_public_metadata(contract)
 
     job = Job(
-        status="claimed" if job_id and req.operation in search_tools.SEARCH_OPERATIONS else "queued",
+        status="claimed" if claim_sync or (job_id and req.operation in search_tools.SEARCH_OPERATIONS) else "queued",
         source=req.source,
         project_id=req.project_id,
         user_id=req.user_id,
