@@ -1096,7 +1096,18 @@ def run_engine():
     payload = parse_engine_request()
     if isinstance(payload, tuple):
         return payload
+    ema_dialogue=None
     if getattr(g, "trusted_chat", False):
+        ctx=payload.context.get("application_context")
+        if settings.fresh_key_work_enabled and isinstance(ctx,dict) and ctx.get("app_code")=="ema" and ctx.get("external_user_id"):
+            try:
+                with SessionLocal() as db:
+                    account=chat_billing.resolve_account(db,payload.context.get("chat_identity"))
+                    fresh_work.validate_ema_dialogue(db,account.id,ctx)
+                    ema_dialogue=(account.id,payload.context["chat_identity"]["chat_user_id"],ctx,payload.context.get("chat_request_id"))
+                fresh_work.configure_dialogue(payload)
+            except (chat_billing.ChatBillingError,fresh_work.WorkError) as exc:
+                return json_error(str(exc),exc.status)
         # Optional production pilot is scoped to verified central user IDs.
         try:
             identity=payload.context.get("chat_identity")
@@ -1106,7 +1117,22 @@ def run_engine():
                         db, identity, payload.context.get("chat_request_id"))
         except chat_billing.ChatBillingError as exc:
             return json_error(str(exc), exc.status)
-    return execute_payload_sync(payload)
+    response=execute_payload_sync(payload)
+    if ema_dialogue is None or isinstance(response,tuple):
+        return response
+    data=response.get_json()
+    if not isinstance(data,dict) or data.get("status")!="completed":
+        return response
+    account_id,actor,ctx,rid=ema_dialogue
+    try:
+        with SessionLocal() as db:
+            data.update(fresh_work.finish_dialogue(db,account_id,actor,ctx,rid,data.get("result")))
+        data.pop("result",None)
+        return jsonify(data)
+    except fresh_work.WorkError as exc:
+        data["output"]="Pracovní požadavek nebyl potvrzen: "+str(exc)+". Žádnou změnu jsem neprovedl."
+        data.pop("result",None)
+        return jsonify(data)
 
 
 @app.post("/v1/engine/jobs")
@@ -2370,6 +2396,8 @@ def internal_chat_work(action):
             if action=='approve':
                 # Only a trusted Chat backend may forward explicit user approval.
                 # This endpoint is not exposed as a model-callable tool.
+                if body.get('application_context') is not None:
+                    fresh_work.validate_ema_dialogue(db,account.id,body.get('application_context'))
                 return jsonify(fresh_work.approve(db,account.id,actor,body.get('approval_token')))
             return json_error('Unknown work action',404)
         except (chat_billing.ChatBillingError,fresh_work.WorkError) as exc:

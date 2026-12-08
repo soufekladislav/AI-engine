@@ -57,3 +57,20 @@ def test_gateway_bound_account_and_approval(monkeypatch):
     assert client.post("/v1/internal/chat/work/approve",json=dict(second,approval_token=token),headers=headers).status_code==403
     assert client.post("/v1/internal/chat/work/approve",json=dict(first,approval_token=token+"x"),headers=headers).status_code==403
     assert client.post("/v1/internal/chat/work/approve",json=dict(first,approval_token=token),headers=headers).json["task"]["id"]==42
+
+
+def test_ema_dialogue_proposal_never_executes(monkeypatch):
+    from app import fresh_work
+    monkeypatch.setattr(fresh_work,"validate_ema_dialogue",lambda *a: "1")
+    calls=[]
+    def propose(db,account,actor,op,args,rid):
+        calls.append(op)
+        return dict(request_id=rid,arguments=args,approval_token="signed")
+    monkeypatch.setattr(fresh_work,"propose",propose)
+    monkeypatch.setattr(fresh_work,"approve",lambda *a: pytest.fail("No implicit approval"))
+    out=fresh_work.finish_dialogue(None,"account",1,{},str(uuid.uuid4()),
+        {"operation":"ema.tasks.create","arguments":{"organization_id":1,"title":"Test"},"reply":"Done"})
+    assert out["work"]["operation"]=="ema.tasks.create"
+    assert out["approval_token"]=="signed"
+    assert "Zatím nic nezapsáno" in out["output"]
+    assert calls==["ema.tasks.create"]
