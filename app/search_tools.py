@@ -614,3 +614,18 @@ def diagnostic_observation(plan,state,public,context):
             "site_origin":url_origin(site_url) if site_url else None,
             "request_id":rid if isinstance(rid,str) and re.fullmatch(r"[0-9a-fA-F-]{36}",rid) else None,
             "query_recorded":False,"raw_answer_recorded":False}
+
+
+def diagnostic_output(observation, output):
+    """Record which verified references were used; never persist response text."""
+    if not isinstance(observation,dict) or not isinstance(output,str):return
+    used=[]
+    for kind,ident in re.findall(r"\[\[\s*(zdroj|source|lookup)\s*:\s*([0-9]{1,20})\s*\]\]",output,flags=re.I):
+        canonical="lookup" if kind.lower()=="lookup" else "advisor"
+        pair={"kind":canonical,"id":ident}
+        if pair not in used:used.append(pair)
+    observation["output_chars"]=len(output)
+    observation["output_reference_ids"]=used[:20]
+    observation["output_reference_count"]=len(used)
+    # This is the Engine output, not the final answer rendered by the client.
+    observation["output_stage"]="engine"

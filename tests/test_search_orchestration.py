@@ -275,4 +275,7 @@ def test_search_observation_public_projection():
     assert o["requested"] and o["reason"]=="missing_evidence"
     assert o["discarded_count"]==2
     assert o["sources"][0]["url"]=="https://example.test/article"
+    s.diagnostic_output(o,"PRIVATE_SENTINEL [[lookup:1]] [[source:12]] [[zdroj:12]]")
+    assert o["output_reference_count"]==2
+    assert o["output_reference_ids"]==[{"kind":"lookup","id":"1"},{"kind":"advisor","id":"12"}]
     assert "PRIVATE_SENTINEL" not in json.dumps(o)

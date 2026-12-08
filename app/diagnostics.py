@@ -9,9 +9,9 @@ import zipfile
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 from pathlib import Path
-from sqlalchemy import select, func
+from sqlalchemy import select, func, or_
 from app.config import APP_ROOT, get_settings
-from app.models import (Job, JobAttempt, ModelRoute, RuntimeSetting, CapabilityDefinition, FreshKeyAppBinding, FreshKeyIdentity, FreshKeyProject, FreshKeyLocalProject, FreshKeyProjectBinding, FreshKeyProjectConnection, FreshKeyOAuthCredential)
+from app.models import (Job, JobAttempt, ModelRoute, RuntimeSetting, CapabilityDefinition, FreshKeyAppBinding, FreshKeyIdentity, FreshKeyProject, FreshKeyLocalProject, FreshKeyProjectBinding, FreshKeyProjectConnection, FreshKeyOAuthCredential, RoutingDecision)
 from app.providers import build_providers
 from app.routing_knowledge import effective_model_profile
 from app.multimodal import available_capabilities
@@ -283,7 +283,7 @@ def live_manifest(db, section="overview", source="", job_id="", limit=30, offset
         result["job"] = _job_row(job, True) if job else None
         return result
     if section == "search":
-        filters.append(Job.operation.in_(("chat.auto","search.web")))
+        filters.append(or_(Job.operation.in_(("chat.auto","search.web")),Job.routing_decision.has(RoutingDecision.trace_json.contains('"search_observation"'))))
     elif section == "errors":
         filters.append(Job.status.in_(("failed","unknown","cancelled","canceled")))
     total = int(db.scalar(select(func.count(Job.id)).where(*filters)) or 0)

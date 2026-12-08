@@ -790,6 +790,7 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
                 success=True
             decision=db.get(RoutingDecision,job.id)
             trace=_load_json(decision.trace_json,{})
+            search_tools.diagnostic_output(search_observation,output)
             trace.update(search=job._fresh_search,search_observation=search_observation,execution_mode="search-only",provider_calls=search_state["calls"],fallback_used=False)
             decision.trace_json=_payload_text(trace)
             job.status="completed" if success else "failed"
@@ -1038,6 +1039,7 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
                     _add_failover_success_alert(
                         db, job, primary_provider, r.provider, recovery_trigger, attempts_trace
                     )
+                search_tools.diagnostic_output(search_observation,canonical_output)
                 decision.trace_json = json.dumps(trace, ensure_ascii=False)
                 _clear_transient_payloads(job, s.store_payloads)
                 db.commit()
