@@ -4,7 +4,7 @@
 {% set worker_desc={'ema':'E-maily, úkoly, projekty a organizace práce','karel':'Vývoj webů a aplikací','eda':'Finance a účetnictví','linda':'Marketing a sociální sítě','viki':'Produkty a e-shopy','boban':'SEO, analytika a viditelnost'} %}
 {% set worker_urls={'ema':'https://hub.freshcrackers.cz/account','fresh-chat':'https://chat.freshcrackers.cz/','freshcrackers':'https://www.freshcrackers.cz/','ai-engine':'/account'} %}
 <div class="fk-dashboard">
-  <header class="fk-intro"><span class="eyebrow">Fresh Key</span><h1>Propoj svůj tým a data</h1><p>Fresh Key propojuje účty a projekty mezi aplikacemi Fresh Crackers. AI Engine zprostředkuje informace a pracovní požadavky; každý pracovník zůstává správcem svých dat.</p>
+  <header class="fk-intro"><span class="eyebrow">Fresh Key</span><h1>Propoj svůj tým a data</h1><p>Fresh Key propojuje účty a projekty mezi aplikacemi Fresh Crackers. Fresh Key spravuje ověřené vazby; pracovní data a operace zůstávají v jednotlivých aplikacích.</p>
     <details><summary>Jak připojit existující účet?</summary><p>1. Přihlas se do příslušné aplikace. 2. V nastavení účtu vyber Fresh Key a potvrď propojení se svým účtem AI Engine. 3. Propoj odpovídající projekty níže, pokud spolu souvisejí. Propojení účtu nezakládá nový účet ani placené předplatné. Dostupnost této funkce se liší podle aplikace.</p><p><a href="https://hub.freshcrackers.cz/account">Přejít k nastavení účtu Emy →</a></p></details>
   </header>
   <section class="fk-panel"><div class="fk-title"><div><h2>Moji virtuální pracovníci</h2><p class="muted">Vazby účtů, nikoli stav předplatného nebo oprávnění k AI.</p></div></div>
@@ -99,7 +99,7 @@
                       {% endfor %}
                     </select>
                   </label>
-                  <p class="muted fk-hint">Volný projekt odešle návrh k potvrzení do cílové aplikace. Projekt, který už má vlastní Fresh Key, se po výběru sloučí s tímto Propojením.</p>
+                  <p class="muted fk-hint">Existující projekt, ke kterému máš ověřený přístup, se připojí přímo zde bez dalšího potvrzení v aplikaci. Projekt s vlastním Fresh Key lze po potvrzení sloučit. Lokální oprávnění se nemění.</p>
                 </div>
                 <div data-fk-new hidden>
                   <label>Název nového projektu<input name="requested_project_name" placeholder="např. CajnaCars.cz"></label>

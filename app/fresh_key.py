@@ -2606,6 +2606,36 @@ def account_member_add(project_id: str):
 
 
 
+def attach_existing_published_project(db, *, identity_id, project_id, app_code, local_project_id):
+    """Central metadata link only; never grant new local rights or create a project."""
+    _require_member(db, identity_id, project_id, manage=True)
+    local = _require_local_access(db, identity_id, local_project_id)
+    app_code = str(app_code or "").strip().lower()
+    if local.app_code != app_code:
+        raise ValueError("Vybraný projekt nepatří do zvolené aplikace.")
+    binding = db.scalar(select(FreshKeyIdentityBinding).where(
+        FreshKeyIdentityBinding.identity_id == identity_id,
+        FreshKeyIdentityBinding.app_code == app_code))
+    if not binding:
+        raise PermissionError("Účet v cílové aplikaci ještě není ověřeně propojen.")
+    link = create_or_extend_link(db, identity_id=identity_id,
+        local_project_ids=[local.id], target_link_id=project_id)
+    # Previously requested confirmation is no longer necessary for this exact link.
+    pending = db.scalars(select(FreshKeyLinkRequest).where(
+        FreshKeyLinkRequest.project_id == project_id,
+        FreshKeyLinkRequest.target_identity_id == identity_id,
+        FreshKeyLinkRequest.target_app_code == app_code,
+        FreshKeyLinkRequest.target_local_project_id == local.id,
+        FreshKeyLinkRequest.status == "pending")).all()
+    for req in pending:
+        req.status = "accepted"
+        req.responded_at = utcnow()
+        req.responder_identity_id = identity_id
+        req.result_external_project_id = str(local.external_project_id)[:120]
+    db.commit()
+    return link
+
+
 def account_link_request_create(project_id: str):
     with SessionLocal() as db:
         account, identity = _account_identity(db)
@@ -2614,6 +2644,10 @@ def account_link_request_create(project_id: str):
             target_local_id = str(request.form.get("target_local_project_id") or "").strip()
             if mode == "attach_existing" and target_local_id:
                 local = _require_local_access(db, identity.id, target_local_id)
+                _require_member(db, identity.id, project_id, manage=True)
+                selected_app = str(request.form.get("target_app_code") or "").strip().lower()
+                if selected_app != local.app_code:
+                    raise ValueError("Vybraný projekt nepatří do zvolené aplikace.")
                 binding = _local_project_binding(db, local)
                 if binding and binding.project_id != project_id:
                     # The project has already been explicitly published from the
@@ -2623,6 +2657,9 @@ def account_link_request_create(project_id: str):
                         raise ValueError("Vybraný projekt už patří do jiného Propojení. Potvrď sloučení obou Propojení.")
                     link = merge_links(db, identity_id=identity.id, target_link_id=project_id, source_link_id=binding.project_id)
                     return redirect(f"/account/fresh-key?link={link.id}&notice=merged", code=303)
+                link = attach_existing_published_project(db, identity_id=identity.id,
+                    project_id=project_id, app_code=selected_app, local_project_id=target_local_id)
+                return redirect(f"/account/fresh-key?link={link.id}&notice=attached", code=303)
             req = create_link_request(
                 db, actor_identity_id=identity.id, project_id=project_id,
                 target_app_code=str(request.form.get("target_app_code") or ""), request_type=mode,

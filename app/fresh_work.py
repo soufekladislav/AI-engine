@@ -212,7 +212,7 @@ def propose(db,account_id,chat_actor,operation,args,request_id,*,hosted_uid=None
     return dict(ok=True,status="awaiting_approval",operation=operation,arguments=args,request_id=rid,approval_token=token)
 
 
-def approve(db,account_id,chat_actor,token,*,hosted_uid=None):
+def approve(db,account_id,chat_actor,token,*,hosted_uid=None,enabled_tools=None):
     if not isinstance(token,str) or len(token)>32000:
         raise WorkError(400,"Invalid approval")
     try:
@@ -225,6 +225,8 @@ def approve(db,account_id,chat_actor,token,*,hosted_uid=None):
     if uid!=data.get("uid"):
         raise WorkError(403,"Application account changed")
     op=data.get("operation")
+    if enabled_tools is not None and op not in enabled_tools:
+        raise WorkError(403,"Nástroj je vypnutý v administraci Fresh Chatu")
     args=normalize_args(op,data.get("args"))
     return post_ema("/v1/fresh-key/work",dict(external_user_id=uid,operation=op[4:],arguments=args,
         request_id=data["request_id"],approved=True))
@@ -265,13 +267,23 @@ def validate_hosted_ema(context):
     return uid
 
 
+def dialogue_operations(context):
+    """Compatibility policy from trusted hosted Chat, not a browser or model grant."""
+    policy = context.get("enabled_tools") if isinstance(context,dict) else None
+    if policy is None:
+        return set(DIALOGUE_OPERATIONS)
+    if not isinstance(policy,list) or any(not isinstance(x,str) for x in policy):
+        raise WorkError(400,"Invalid tool policy")
+    return {"answer"} | (set(policy) & DIALOGUE_OPERATIONS)
+
+
 def configure_dialogue(payload):
     from app.schemas import OutputContract
     from datetime import datetime
     from zoneinfo import ZoneInfo
     payload.output_contract=OutputContract.model_validate({"type":"json","strict":True,"schema":{
         "type":"object","required":["operation","arguments","reply"],
-        "properties":{"operation":{"type":"string","enum":sorted(DIALOGUE_OPERATIONS)},
+        "properties":{"operation":{"type":"string","enum":sorted(dialogue_operations(payload.context.get("application_context",{})))},
             "arguments":{"type":"object"},"reply":{"type":"string","maxLength":5000}},
         "additionalProperties":False}})
     old=str(payload.context.get("system_instruction") or "")
@@ -310,6 +322,8 @@ def finish_dialogue(db,account_id,actor,context,request_id,plan,*,hosted=False):
     if not isinstance(plan,dict) or plan.get("operation") not in DIALOGUE_OPERATIONS or not isinstance(plan.get("arguments"),dict):
         raise WorkError(502,"AI did not provide a valid work plan")
     op,args=plan["operation"],plan["arguments"]
+    if hosted and op not in dialogue_operations(context):
+        raise WorkError(403,"Nástroj je vypnutý v administraci Fresh Chatu")
     if op=="answer":
         return {"output":str(plan.get("reply") or "Co potřebuješ upřesnit?")[:5000]}
     if op=="navigate":

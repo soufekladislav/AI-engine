@@ -1195,7 +1195,7 @@ def approve_hosted_chat_work():
         if app_code!="ema":raise fresh_work.WorkError(403,"Unsupported worker")
         uid=fresh_work.validate_hosted_ema(ctx)
         with SessionLocal() as db:
-            return jsonify(fresh_work.approve(db,"hosted:"+str(g.connector["id"]),actor,body.get("approval_token"),hosted_uid=uid))
+            return jsonify(fresh_work.approve(db,"hosted:"+str(g.connector["id"]),actor,body.get("approval_token"),hosted_uid=uid,enabled_tools=fresh_work.dialogue_operations(ctx)))
     except fresh_work.WorkError as exc:
         return json_error(str(exc),exc.status)
 

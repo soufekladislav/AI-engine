@@ -109,3 +109,42 @@ def test_hosted_worker_without_personal_account(monkeypatch):
     with engine.app.test_request_context(headers={"X-Fresh-Chat-Service":"service-key"}):
         g.connector=None
         with pytest.raises(fresh_work.WorkError):engine.hosted_chat_context(ctx)
+
+
+def test_tool_policy_denies_disabled_operation_before_execution(monkeypatch):
+    from app import fresh_work
+    monkeypatch.setattr(fresh_work,"validate_hosted_ema",lambda ctx:"1")
+    monkeypatch.setattr(fresh_work,"read",lambda *a,**kw:pytest.fail("Disabled tool executed"))
+    ctx={"enabled_tools":["navigate"]}
+    assert fresh_work.dialogue_operations(ctx)=={"answer","navigate"}
+    assert "ema.tasks.list" in fresh_work.dialogue_operations({})
+    with pytest.raises(fresh_work.WorkError):
+        fresh_work.finish_dialogue(None,"hosted:connector","1",ctx,str(uuid.uuid4()),
+            {"operation":"ema.tasks.list","arguments":{},"reply":""},hosted=True)
+    monkeypatch.setattr(fresh_work.get_settings(),"fresh_key_work_enabled",True)
+    monkeypatch.setattr(fresh_work.get_settings(),"fresh_key_approval_secret","test-policy-"+"x"*40)
+    proposal=fresh_work.propose(None,"hosted:connector","1","ema.tasks.complete",{"task_id":1},str(uuid.uuid4()),hosted_uid="1")
+    monkeypatch.setattr(fresh_work,"post_ema",lambda *a:pytest.fail("Disabled approval executed"))
+    with pytest.raises(fresh_work.WorkError):
+        fresh_work.approve(None,"hosted:connector","1",proposal["approval_token"],hosted_uid="1",enabled_tools={"answer"})
+
+
+def test_attach_existing_project_requires_both_accesses(monkeypatch):
+    from app import fresh_key as fk
+    from types import SimpleNamespace
+    class DB:
+        def scalar(self,*a):return object()
+        def scalars(self,*a):return SimpleNamespace(all=lambda:[])
+        def commit(self):pass
+    calls=[]
+    monkeypatch.setattr(fk,"_require_member",lambda db,identity,pid,manage=False:calls.append(("member",manage)))
+    monkeypatch.setattr(fk,"_require_local_access",lambda db,identity,lid:SimpleNamespace(id=lid,app_code="ema",external_project_id="12"))
+    monkeypatch.setattr(fk,"create_or_extend_link",lambda db,**kw:calls.append(("attach",kw)) or SimpleNamespace(id="link"))
+    assert fk.attach_existing_published_project(DB(),identity_id="owner",project_id="link",app_code="ema",local_project_id="local").id=="link"
+    assert calls[0]==("member",True)
+    assert calls[1][1]["local_project_ids"]==["local"]
+    with pytest.raises(ValueError):
+        fk.attach_existing_published_project(DB(),identity_id="owner",project_id="link",app_code="karel",local_project_id="local")
+    monkeypatch.setattr(fk,"_require_local_access",lambda *a: (_ for _ in ()).throw(PermissionError("No access")))
+    with pytest.raises(PermissionError):
+        fk.attach_existing_published_project(DB(),identity_id="owner",project_id="link",app_code="ema",local_project_id="local")
