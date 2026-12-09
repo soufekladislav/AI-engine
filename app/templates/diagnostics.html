@@ -1,45 +1,39 @@
 {% extends 'base.html' %}
 {% block title %}Manifest · Fresh AI Engine{% endblock %}
 {% block content %}
-<header><div><h1>Manifest & diagnostika</h1><p>Živý přehled úloh za posledních 24 hodin. Stejný odkaz vrací aktuální data. Časy jsou zobrazené v pásmu Praha.</p></div></header>
-{% if notice %}<div class="notice {{ 'warn' if error else '' }}">{{ notice }}</div>{% endif %}
+<header><div><h1>Manifest</h1></div></header>
+{% if notice and error %}<div class="notice warn">{{ notice }}</div>{% endif %}
 <section class="panel diag-simple">
-  <div class="panelhead"><div><h2>Živý manifest</h2><p>Běžný manifest neobsahuje obsah konverzací. Testovací obsah jen po výslovném zaškrtnutí; používej veřejná nebo syntetická zadání.</p></div></div>
-  <div class="diag-meta">
-    <div><small>Engine</small><strong>v{{ report.engine_version or engine_version }}</strong></div>
-    <div><small>Přehled načten</small><strong>{{ report.generated_at|prague_time if report.generated_at else '—' }}</strong></div>
-    <div><small>Platnost odkazu</small><strong>{{ share.expires_at|prague_time if share else 'Nevytvořen' }}</strong></div>
-    <div><small>Odkaz vydán</small><strong>{{ share.issued_at|prague_time if share else '—' }}</strong></div>
-  </div>
-
+  <h2>Kompletní manifest</h2>
+  <p>Aktuální provoz všech vlastních aplikací za posledních 24 hodin: úlohy, chyby, logy, připojení a technická konfigurace. Bez hesel a běžných soukromých konverzací.</p>
   {% if token %}
-  <label>Manifest JSON
-    <div class="copy-row"><input id="manifest-url" class="share-url mono" readonly value="{{ manifest_url }}"><button type="button" onclick="copyField('manifest-url')">Kopírovat</button><a class="button-link" href="{{ manifest_url }}" target="_blank" rel="noreferrer noopener">Otevřít</a></div>
-  </label>
-  {% elif share %}
-  <div class="finance-hint">Platný manifest existuje, ale přístupový token se z bezpečnostních důvodů neukládá v čitelné podobě. Klikni na „Obnovit odkaz“ a dostaneš nový.</div>
+  <div class="copy-row" style="grid-template-columns:minmax(0,1fr) auto auto auto;align-items:center">
+    <input id="manifest-url" aria-label="Odkaz na kompletní manifest" class="share-url mono" readonly value="{{ manifest_url }}">
+    <button type="button" onclick="copyField('manifest-url')">Kopírovat</button>
+    <a class="button-link" href="{{ manifest_url }}" target="_blank" rel="noreferrer noopener">Otevřít</a>
+    <form method="post" action="/admin/diagnostics/revoke"><button class="danger" type="submit">Zneplatnit</button></form>
+  </div>
+  <small>Platnost do {{ share.expires_at|prague_time }}</small>
   {% else %}
-  <div class="finance-hint">Sdílený manifest zatím není vytvořený.</div>
-  {% endif %}
-
-  <div class="action-row">
-    <form method="post" action="/admin/diagnostics/generate"><label><input type="checkbox" name="include_test" value="1"> Zahrnout výslovně označené testovací dotazy a odpovědi správců (/diag)</label><button>{{ 'Obnovit odkaz' if share else 'Vytvořit přístupový odkaz' }}</button></form>
-
-    {% if share %}<form method="post" action="/admin/diagnostics/revoke"><button class="danger" type="submit">Zneplatnit odkaz</button></form>{% endif %}
-  </div>
-
-  {% if token %}
-  <p>JSON pro jednorázovou kontrolu všech hlavních sekcí: <a href="{{ summary_url }}" target="_blank" rel="noopener noreferrer">Souhrnný export</a>.</p>
-  {% for name in report.sections or [] %}<a class="button-link" href="{{ manifest_url }}&amp;section={{ name }}" target="_blank" rel="noopener noreferrer">{{ name }}</a> {% endfor %}
-  <details class="diag-secondary"><summary>Diagnostický ZIP pro hlubší kontrolu</summary><p>ZIP obsahuje manifest a bezpečný výběr zdrojových souborů; neobsahuje <code>.env</code>, databázi ani raw logy.</p><div class="copy-row"><input id="bundle-url" class="share-url mono" readonly value="{{ bundle_url }}"><button type="button" onclick="copyField('bundle-url')">Kopírovat</button><a class="button-link" href="{{ bundle_url }}" target="_blank" rel="noreferrer noopener">Stáhnout ZIP</a></div></details>
+  <form method="post" action="/admin/diagnostics/generate"><button type="submit">{{ 'Obnovit odkaz' if share else 'Vytvořit odkaz' }}</button></form>
   {% endif %}
 </section>
-<section class="panel"><h2>Dočasný MCP přístup pro diagnostiku</h2><p>Výchozí stav vypnuto. Pouze čtení, samostatný klíč platný 24 hodin, kdykoliv odvolatelný. Držitel klíče má přístup; nejde o ověření identity ChatGPT. Klíč nepatří do URL ani do veřejného repozitáře.</p>
-<p>Stav: <strong>{{ 'Aktivní do ' ~ (mcp_share.expires_at|prague_time) if mcp_share else 'Vypnuto' }}</strong></p>
-<label>MCP URL<div class="copy-row"><input id="mcp-url" readonly value="{{ mcp_url }}"><button type="button" onclick="copyField('mcp-url')">Kopírovat</button></div></label>
-{% if mcp_key %}<label>Jednorázově zobrazený přístupový klíč<div class="copy-row"><input id="mcp-key" readonly value="{{ mcp_key }}"><button type="button" onclick="copyField('mcp-key')">Kopírovat</button></div></label>{% endif %}
-<div class="action-row"><form method="post" action="/admin/diagnostics/mcp/enable"><label><input type="checkbox" name="include_test" value="1"> Povolit označené testy /diag</label><button>Zapnout / obnovit klíč</button></form>{% if mcp_share %}<form method="post" action="/admin/diagnostics/mcp/disable"><button class="danger">Vypnout</button></form>{% endif %}</div></section>
-<section class="panel"><h2>Vlastní aplikace Fresh Crackers</h2><p>Lokální sběr je samostatný plánovaný proces, ne placená AI úloha. Stav „not_collected“ nebo „root_missing“ znamená chybějící sběr, nikoliv bezchybný provoz.</p>{% if report.internal_apps %}<table><thead><tr><th>Aplikace</th><th>Sběr</th><th>Databáze</th><th>Logy</th><th>Poslední sběr</th></tr></thead><tbody>{% for a in report.internal_apps %}<tr><td>{{ a.name }}<br><small>{{ a.origin }}</small></td><td>{{ a.state }}</td><td>{{ a.database_state or "—" }}</td><td>{{ a.log_state or "—" }}</td><td>{{ a.last_collected_at|prague_time if a.last_collected_at else "—" }}</td></tr>{% endfor %}</tbody></table>{% endif %}</section>
-<section class="panel"><h2>Obsah manifestu</h2><p>Jeden odkaz, průběžná data: přehled aplikací, úlohy, vyhledávání, chyby, detail úlohy, konfigurace a soubory. Čtenář připojí <code>&amp;section=search</code> nebo jiný filtr ze seznamu v JSON. Data se čtou při každém otevření; platnost klíče a časové okno dat jsou oddělené. Běžný provoz bez textů konverzací. Připojené weby a aplikace v sekci connections; lokální události v events; testovací dotazy a odpovědi v tests pouze u odkazu s povoleným testovacím obsahem.</p>{% if report.applications %}<table><thead><tr><th>Aplikace</th><th>Úlohy za 24 h</th><th>Náklad USD</th></tr></thead><tbody>{% for a in report.applications %}<tr><td>{{ a.source }}</td><td>{{ a.jobs }}</td><td>{{ '%.4f'|format(a.cost_usd) }}</td></tr>{% endfor %}</tbody></table>{% endif %}</section>
-<script>function copyField(id){const el=document.getElementById(id);navigator.clipboard.writeText(el.value).then(()=>{el.select();});}</script>
+<section class="panel diag-simple">
+  <div class="panelhead"><div><h2>Dočasný MCP přístup</h2><p>Pouze čtení na 24 hodin. Přístup má držitel klíče.</p></div>
+  {% if mcp_share %}
+  <form method="post" action="/admin/diagnostics/mcp/disable"><button class="danger" type="submit">Vypnout</button></form>
+  {% else %}
+  <form method="post" action="/admin/diagnostics/mcp/enable"><button type="submit">Zapnout</button></form>
+  {% endif %}
+  </div>
+  {% if mcp_share %}
+  <label>MCP URL<div class="copy-row" style="grid-template-columns:minmax(0,1fr) auto"><input id="mcp-url" class="share-url mono" readonly value="{{ mcp_url }}"><button type="button" onclick="copyField('mcp-url')">Kopírovat</button></div></label>
+  <label>Přístupový klíč<div class="copy-row" style="grid-template-columns:minmax(0,1fr) auto">
+  {% if mcp_key %}<input id="mcp-key" class="share-url mono" readonly value="{{ mcp_key }}"><button type="button" onclick="copyField('mcp-key')">Kopírovat</button>
+  {% else %}<input class="share-url" readonly value="Klíč byl zobrazen při zapnutí. Pro nový klíč vypni a zapni přístup.">{% endif %}
+  </div></label>
+  <small>Platnost do {{ mcp_share.expires_at|prague_time }}</small>
+  {% endif %}
+</section>
+<script>function copyField(id){const el=document.getElementById(id);el.select();if(navigator.clipboard){navigator.clipboard.writeText(el.value).catch(()=>document.execCommand('copy'));}else{document.execCommand('copy');}}</script>
 {% endblock %}

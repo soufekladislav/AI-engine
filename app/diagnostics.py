@@ -19,7 +19,7 @@ from app.provider_guard import all_provider_guards
 from app.admin_alerts import list_admin_alerts
 from app.fresh_key import provider_status
 
-VERSION = '0.8.14'
+VERSION = '0.8.15'
 EXTS = {'.py', '.html', '.css', '.js', '.json', '.md', '.txt', '.ini'}
 EXCLUDED = {'.env', '.db', '.sqlite', '.sqlite3', 'stderr.log', 'stdout.log', '.htaccess'}
 MAX_FILE = 300_000
@@ -251,13 +251,35 @@ def live_manifest(db, section="overview", source="", job_id="", limit=30, offset
               "privacy": {"raw_prompts": False, "raw_answers": False, "credentials": False,
                           "test_scope":bool(include_test),"test_texts":bool(include_test),"scope": "Engine jobs and connected application diagnostics; test turns only when explicitly selected"}}
     if section=="summary":
-        # One bounded export for environments that cannot follow the live link.
-        for branch in ("overview","connections","operations","jobs","search","errors"):
-            try:result[branch]=live_manifest(db,branch,source=source,limit=min(limit,10),offset=0,now=now,include_test=include_test)
-            except Exception as exc:result[branch]={"state":"unavailable","error_category":type(exc).__name__}
+        # Canonical single-document manifest. Internal branch URLs are retained
+        # only for programmatic drill-down and existing integrations.
+        result["coverage"]={"scope":"all diagnostic categories, not an unrestricted database dump",
+                            "local_samples":"all retained local snapshot rows (50 per table, 100 dated errors per log)",
+                            "branch_page_limit":limit,"window_hours":24,
+                            "pagination":"Branches with next_offset have more records available via the same URL and section/offset. No additional key."}
+        for branch in ("overview","connections","operations","jobs","search","errors","events","advisor_runs","configuration","files"):
+            try:
+                if branch=="operations":
+                    result[branch]=internal.operations(db,now,source,100,0)
+                else:
+                    result[branch]=live_manifest(db,branch,source=source,limit=limit,offset=0,now=now,include_test=include_test)
+            except Exception as exc:
+                db.rollback()
+                result[branch]={"state":"unavailable","error_category":type(exc).__name__}
+        # Include the detailed Engine job rows in the canonical manifest,
+        # without an individual HTTP peer request for every job UUID.
+        try:
+            rows=db.scalars(select(Job).where(*filters).order_by(Job.created_at.desc(),Job.id.desc()).limit(limit)).all()
+            if "jobs" in result["jobs"]:result["jobs"]["jobs"]=[_job_row(j,True) for j in rows]
+        except Exception as exc:
+            db.rollback()
+            result["jobs"]["detail_state"]={"state":"unavailable","error_category":type(exc).__name__}
         if include_test:
-            try:result["tests"]=live_manifest(db,"tests",source=source,limit=3,now=now,include_test=True)
-            except Exception as exc:result["tests"]={"state":"unavailable","error_category":type(exc).__name__}
+            try:result["tests"]=live_manifest(db,"tests",source=source,limit=limit,now=now,include_test=True)
+            except Exception as exc:
+                db.rollback()
+                result["tests"]={"state":"unavailable","error_category":type(exc).__name__}
+        else:result["tests"]={"state":"not_enabled"}
         return result
     if section == "overview":
         rows = db.execute(select(Job.source, Job.status, func.count(Job.id),

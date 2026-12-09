@@ -289,7 +289,7 @@ def test_central_diagnostic_sections_and_scope(monkeypatch):
         token,_=generate(db)
     client=api.app.test_client()
     with patch("app.diagnostic_events.chat_branch",return_value={"state":"ok","sites":[{"origin":"https://example.test"}]}) as peer:
-        overview=client.get("/diagnostics/manifest.json?key="+token).get_json()
+        overview=client.get("/diagnostics/manifest.json?key="+token+"&section=overview").get_json()
         assert "connections" in overview["sections"] and "tests" not in overview["sections"]
         peer.assert_not_called()
         assert client.get("/diagnostics/manifest.json?key="+token+"&section=tests").status_code==403
@@ -424,3 +424,42 @@ def test_internal_undated_log_is_not_counted(tmp_path):
     assert data["undated_sample"][0]["detail_code"]=="missing_module:docx"
     assert data["undated_sample"][0]["file"]=="app.py"
     assert "/private/" not in json.dumps(data)
+
+
+def test_canonical_manifest_has_all_categories_and_simple_controls(monkeypatch):
+    import base64
+    import flask_app as api
+    from app.diagnostic_share import generate,revoke
+    from app.diagnostics import live_manifest
+    monkeypatch.delenv("FRESH_DIAGNOSTICS_INCLUDE_TESTS",raising=False)
+    client=api.app.test_client()
+    auth={"Authorization":"Basic "+base64.b64encode((api.settings.admin_user+":"+api.settings.admin_password).encode()).decode(),
+          "Origin":"https://aiengine.freshcrackers.cz"}
+    with api.SessionLocal() as db:
+        revoke(db)
+        revoke(db,slot="mcp")
+        token,_=generate(db)
+    with patch("app.diagnostic_events.chat_branch",return_value={"state":"ok"}):
+        res=client.get("/diagnostics/manifest.json?key="+token)
+        assert res.status_code==200
+        data=res.get_json()
+        assert data["section"]=="summary"
+        assert set(("overview","connections","operations","jobs","search","errors","events","advisor_runs","configuration","files","tests"))<=set(data)
+        assert len(data["operations"]["apps"])==8
+        assert data["tests"]=={"state":"not_enabled"}
+        assert "no-store" in res.headers["Cache-Control"]
+    with patch("flask_app.live_manifest",side_effect=AssertionError("Admin screen must not collect data")):
+        page=client.post("/admin/diagnostics/generate",headers=auth)
+        assert page.status_code==200
+        html=page.get_data(as_text=True)
+        assert 'id="manifest-url"' in html
+        assert 'id="mcp-url"' not in html
+        assert "support.zip" not in html and "&amp;section=" not in html
+        enabled=client.post("/admin/diagnostics/mcp/enable",headers=auth)
+        assert enabled.status_code==200
+        html=enabled.get_data(as_text=True)
+        assert 'id="mcp-url"' in html and 'id="mcp-key"' in html
+        disabled=client.post("/admin/diagnostics/mcp/disable",headers=auth)
+        assert disabled.status_code==200 and 'id="mcp-url"' not in disabled.get_data(as_text=True)
+        revoked=client.post("/admin/diagnostics/revoke",headers=auth)
+        assert revoked.status_code==200 and 'id="manifest-url"' not in revoked.get_data(as_text=True)
