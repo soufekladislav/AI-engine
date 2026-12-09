@@ -1217,6 +1217,14 @@ def run_engine():
             # never personal Chat billing. Record local actor separately.
             payload.user_id=app_code+":"+actor
             payload.context.pop("chat_identity",None)
+            import uuid
+            try:
+                rid=str(uuid.UUID(str(payload.context.get("chat_request_id"))))
+            except (ValueError,TypeError):
+                raise fresh_work.WorkError(422,"Hosted Chat requires a UUID request ID")
+            # Same connector + local actor + request is one ledger job.
+            g.paid_chat_job_id=str(uuid.uuid5(uuid.NAMESPACE_URL,
+                "fresh-hosted-chat-v1:"+str(g.connector["id"])+":"+app_code+":"+actor+":"+rid))
             if settings.fresh_key_work_enabled and app_code=="ema":
                 fresh_work.validate_hosted_ema(ctx)
                 ema_dialogue=("hosted:"+str(g.connector["id"]),actor,ctx,payload.context.get("chat_request_id"))
