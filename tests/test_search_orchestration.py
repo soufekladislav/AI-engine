@@ -368,3 +368,47 @@ def test_log_projection_and_live_summary(tmp_path):
         summary=live_manifest(db,"summary",now=now)
         assert all(k in summary for k in ("overview","connections","jobs","search","errors"))
         assert "tests" not in summary
+
+
+def test_internal_operations_registry_and_snapshot():
+    from app.internal_operations import APPS,save_snapshot,inventory,operations
+    from datetime import datetime,timezone,timedelta
+    import flask_app as api
+    now=datetime.now(timezone.utc)
+    with api.SessionLocal() as db:
+        assert len(APPS)==8
+        assert "https://hub.freshcrackers.cz" in {x["origin"] for x in inventory(db,now)}
+        p={"state":"ok","database_state":"ok","log_state":"ok","tables":[{"table":"ops_job_runs","total":2,"rows":[{"time":now.isoformat(),"status":"completed"},{"time":(now-timedelta(hours=25)).isoformat(),"status":"failed"}]}],"logs":[]}
+        save_snapshot(db,"ema",p,now)
+        assert inventory(db,now,"ema")[0]["state"]=="ok"
+        assert len(operations(db,now,"ema")["apps"][0]["tables"][0]["rows"])==1
+        assert inventory(db,now+timedelta(minutes=16),"ema")[0]["state"]=="stale"
+        assert inventory(db,now+timedelta(hours=25),"ema")[0]["state"]=="expired"
+        assert "tables" not in operations(db,now+timedelta(hours=25),"ema")["apps"][0]
+        from app.diagnostics import live_manifest
+        assert len(live_manifest(db,"overview")["internal_apps"])==8
+        assert live_manifest(db,"operations",source="ema")["apps"][0]["app"]=="ema"
+
+def test_internal_collector_safe_sqlite_projection(tmp_path):
+    import importlib.util
+    from pathlib import Path
+    from sqlalchemy import create_engine,text
+    from datetime import datetime,timezone,timedelta
+    spec=importlib.util.spec_from_file_location("ops_collector",Path(__file__).resolve().parents[1]/"scripts/collect-operations.py")
+    c=importlib.util.module_from_spec(spec);spec.loader.exec_module(c)
+    from app.internal_operations import SOURCES
+    path=tmp_path/"test.db"
+    eng=create_engine("sqlite:///"+str(path))
+    now=datetime.now(timezone.utc)
+    with eng.begin() as conn:
+        conn.execute(text("CREATE TABLE ops_job_runs (id INTEGER PRIMARY KEY,state TEXT,name TEXT,started_at DATETIME,finished_at DATETIME,processed INTEGER,failed INTEGER,private_payload TEXT)"))
+        conn.execute(text("INSERT INTO ops_job_runs VALUES (1,'completed','sync_mail',:recent,NULL,4,0,'PRIVATE_SENTINEL'),(2,'failed','sync_mail',:old,NULL,0,1,'PRIVATE_SENTINEL')"),{"recent":(now-timedelta(minutes=2)).strftime("%Y-%m-%d %H:%M:%S"),"old":(now-timedelta(hours=25)).strftime("%Y-%m-%d %H:%M:%S")})
+    eng.dispose()
+    eng=c.db_engine(c.sqlite_url(path))
+    with eng.connect() as conn:
+        result=c.table_snapshot(conn,SOURCES["ema"][0],now,timezone.utc)
+        assert result["total"]==1 and result["statuses"]=={"completed":1}
+        assert result["rows"][0]["processed"]==4
+        assert "PRIVATE_SENTINEL" not in json.dumps(result)
+        with pytest.raises(Exception):conn.execute(text("DELETE FROM ops_job_runs"))
+    eng.dispose()

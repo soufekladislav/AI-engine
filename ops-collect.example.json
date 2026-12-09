@@ -1,0 +1,30 @@
+{
+  "ai-engine": {
+    "timezone": "UTC",
+    "log_files": [
+      "stderr.log",
+      "error_log"
+    ]
+  },
+  "ema": {
+    "timezone": "UTC"
+  },
+  "linda": {
+    "timezone": "UTC"
+  },
+  "boban": {
+    "timezone": "Europe/Prague"
+  },
+  "eda": {
+    "timezone": "UTC"
+  },
+  "karel": {
+    "timezone": "UTC"
+  },
+  "viki": {
+    "timezone": "UTC"
+  },
+  "fresh-chat": {
+    "timezone": "UTC"
+  }
+}

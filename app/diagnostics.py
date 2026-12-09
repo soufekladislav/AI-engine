@@ -19,7 +19,7 @@ from app.provider_guard import all_provider_guards
 from app.admin_alerts import list_admin_alerts
 from app.fresh_key import provider_status
 
-VERSION = '0.8.13'
+VERSION = '0.8.14'
 EXTS = {'.py', '.html', '.css', '.js', '.json', '.md', '.txt', '.ini'}
 EXCLUDED = {'.env', '.db', '.sqlite', '.sqlite3', 'stderr.log', 'stdout.log', '.htaccess'}
 MAX_FILE = 300_000
@@ -192,7 +192,7 @@ def support_bundle(db, manifest=None):
 # Never export raw prompts, responses, account identifiers, context or free-form
 # router/provider errors through the bearer link. Public source evidence is
 # recorded as a limited projection when the search runs.
-LIVE_SECTIONS = ("summary", "overview", "jobs", "search", "errors", "job", "configuration", "files", "connections", "events", "advisor_runs", "tests")
+LIVE_SECTIONS = ("summary", "overview", "operations", "jobs", "search", "errors", "job", "configuration", "files", "connections", "events", "advisor_runs", "tests")
 def _date(value):
     return value.isoformat() if value else None
 
@@ -234,6 +234,7 @@ def _job_row(job, detailed=False):
 
 def live_manifest(db, section="overview", source="", job_id="", limit=30, offset=0, now=None, include_test=False):
     from app import diagnostic_events as support
+    from app import internal_operations as internal
     if section not in LIVE_SECTIONS:
         raise ValueError("Unknown diagnostic section")
     now = now or datetime.now(timezone.utc)
@@ -251,7 +252,7 @@ def live_manifest(db, section="overview", source="", job_id="", limit=30, offset
                           "test_scope":bool(include_test),"test_texts":bool(include_test),"scope": "Engine jobs and connected application diagnostics; test turns only when explicitly selected"}}
     if section=="summary":
         # One bounded export for environments that cannot follow the live link.
-        for branch in ("overview","connections","jobs","search","errors"):
+        for branch in ("overview","connections","operations","jobs","search","errors"):
             try:result[branch]=live_manifest(db,branch,source=source,limit=min(limit,10),offset=0,now=now,include_test=include_test)
             except Exception as exc:result[branch]={"state":"unavailable","error_category":type(exc).__name__}
         if include_test:
@@ -268,8 +269,10 @@ def live_manifest(db, section="overview", source="", job_id="", limit=30, offset
             item["statuses"][status] = int(count)
             item["cost_usd"] = round(item["cost_usd"] + float(cost or 0), 8)
         result["applications"] = sorted(apps.values(), key=lambda x:x["source"])
+        result["internal_apps"]=internal.inventory(db,now,source if source in internal.APPS else "")
         result["sections"] = {
             "summary":{"section":"summary","description":"Bounded single-file export"},
+            "operations":{"section":"operations","filter":"source (internal app code)","pagination":"limit,offset per local sample"},
             "jobs": {"section":"jobs","filter":"source","pagination":"limit,offset"},
             "search": {"section":"search","filter":"source","pagination":"limit,offset"},
             "errors": {"section":"errors","filter":"source","pagination":"limit,offset"},
@@ -284,7 +287,11 @@ def live_manifest(db, section="overview", source="", job_id="", limit=30, offset
         result["navigation"] = "Keep the original bearer URL; append &section=jobs (or another listed section), optionally &source=fresh-advisor, &job_id=... for job, &limit=30&offset=0. No new token needed."
         result["total_jobs"] = sum(x["jobs"] for x in apps.values())
         return result
+    if section=="operations":
+        result.update(internal.operations(db,now,source,limit,offset))
+        return result
     if section=="connections":
+        result["internal_apps"]=internal.inventory(db,now)
         result["registered_apps"]=support.app_registry(db)
         result["chat"]=support.chat_branch("connections")
         result["coverage"]={"engine_jobs":"automatic","fresh_key_bindings":"registered not necessarily online","local_events":"requires app reporter","raw_logs":"not exported"}
@@ -324,6 +331,7 @@ def live_manifest(db, section="overview", source="", job_id="", limit=30, offset
         result["application_errors"]=support.app_events(db,source,job_id,limit,offset,now,errors_only=True)
         result["chat"]=support.chat_branch("errors",source,job_id,limit,offset,False)
         result["engine_log"]=configured_errors(now=now,limit=limit) if not source or source=="ai-engine" else {"state":"not_applicable"}
+        result["internal_logs"]=internal.operations(db,now,source,limit,offset,errors_only=True)
     result["pagination"] = {"total": total, "offset": offset, "limit": limit,
                             "next_offset": offset+limit if offset+limit<total and offset+limit<=10000 else None}
     return result

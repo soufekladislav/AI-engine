@@ -557,3 +557,11 @@ class DiagnosticAppEvent(Base):
     error_category: Mapped[str | None] = mapped_column(String(60),nullable=True)
     version: Mapped[str | None] = mapped_column(String(50),nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),default=utcnow,index=True)
+
+
+class InternalOperationsSnapshot(Base):
+    """Latest bounded host-side projection for each first-party application."""
+    __tablename__ = "internal_operations_snapshots"
+    app_code: Mapped[str] = mapped_column(String(80),primary_key=True)
+    collected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),default=utcnow,nullable=False)
+    payload_json: Mapped[str] = mapped_column(Text().with_variant(LONGTEXT(),'mysql'),nullable=False,default="{}")
