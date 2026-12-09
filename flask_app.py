@@ -641,8 +641,10 @@ def diagnostics_context(db, token=None, notice=None, error=False):
     # A reverse proxy may expose its internal scheme/host via request.url_root.
     # Build public links from the operator-configured canonical HTTPS origin.
     base=os.getenv('FRESH_PUBLIC_ORIGIN', 'https://aiengine.freshcrackers.cz').rstrip('/')
-    return dict(report=manifest, share=share, token=token,
+    mcp_share=current_share(db,slot='mcp')
+    return dict(report=manifest, share=share, token=token,mcp_share=mcp_share,mcp_url=base+'/diagnostics/mcp',
                 manifest_url=(base + '/diagnostics/manifest.json?key=' + token) if token else '',
+                summary_url=(base + '/diagnostics/manifest.json?key=' + token + '&section=summary') if token else '',
                 bundle_url=(base + '/diagnostics/support.zip?key=' + token) if token else '',
                 notice=notice, error=error)
 
@@ -702,6 +704,36 @@ def diagnostics_revoke():
         session.pop('diagnostic_share_token', None)
         return render_template('diagnostics.html', **diagnostics_context(
             db, notice='Odkaz byl zneplatněn.'))
+
+
+@app.post('/admin/diagnostics/mcp/enable')
+@require_admin
+def diagnostics_mcp_enable():
+    if not admin_post_allowed():return json_error('Nedůvěryhodný původ formuláře.',403)
+    with SessionLocal() as db:
+        key,_=generate_share(db,include_test=request.form.get("include_test")=="1",slot="mcp")
+        return render_template('diagnostics.html',**diagnostics_context(db,notice="MCP přístup aktivní na 24 hodin."),mcp_key=key)
+
+@app.post('/admin/diagnostics/mcp/disable')
+@require_admin
+def diagnostics_mcp_disable():
+    if not admin_post_allowed():return json_error('Nedůvěryhodný původ formuláře.',403)
+    with SessionLocal() as db:
+        revoke_share(db,slot="mcp")
+        return render_template('diagnostics.html',**diagnostics_context(db,notice="MCP přístup vypnut."))
+
+@app.post('/diagnostics/mcp')
+def diagnostics_mcp():
+    from app.diagnostic_mcp import dispatch
+    origin=request.headers.get("Origin")
+    allowed={"https://chatgpt.com","https://www.chatgpt.com",os.getenv("FRESH_PUBLIC_ORIGIN","https://aiengine.freshcrackers.cz").rstrip("/")}
+    if origin and origin not in allowed:return json_error("Origin not allowed",403)
+    if request.content_length is None or request.content_length>16384:return json_error("Invalid request size",413)
+    body=request.get_json(silent=True)
+    with SessionLocal() as db:
+        response=dispatch(db,body)
+    if response is None:return Response(status=202)
+    return jsonify(response)
 
 
 def test_scope_allowed(share):

@@ -28,7 +28,8 @@ def chat_branch(section,source="",job_id="",limit=30,offset=0,include_test=False
         params={"section":section,"source":source,"job_id":job_id,"limit":limit,"offset":offset,"include_test":"1" if include_test else "0"}
         with httpx.Client(timeout=httpx.Timeout(5.0,connect=2.0),follow_redirects=False,trust_env=False) as client:
             response=client.get(root+"/internal/engine/diagnostics",params=params,headers={"Authorization":"Bearer "+key})
-        response.raise_for_status()
+        if response.status_code in (401,403):return {"state":"unauthorized","http_status":response.status_code}
+        if response.status_code!=200:return {"state":"unavailable","http_status":response.status_code}
         if len(response.content)>1500000:return {"state":"response_too_large"}
         data=response.json()
         if not isinstance(data,dict) or data.get("ok") is not True:return {"state":"unavailable"}
@@ -54,7 +55,16 @@ def app_registry(db):
                     .where(Connector.active.is_(True),Connector.deleted_at.is_(None),CustomerAccount.active.is_(True),
                            (Connector.expires_at.is_(None)) | (Connector.expires_at>now))
                     .group_by(FreshKeyAppBinding.app_code).order_by(FreshKeyAppBinding.app_code)).all()
-    return [{"app":app,"active_bound_connectors":int(n)} for app,n in rows]
+    from app.fresh_key import APP_URLS
+    result=[]
+    for app,n in rows:
+        try:
+            url=urlsplit(APP_URLS.get(app,""))
+            origin=("https://"+url.hostname) if url.scheme=="https" and url.hostname and not url.username and not url.password and url.port in (None,443) else None
+        except ValueError:origin=None
+        result.append({"app":app,"active_bound_connectors":int(n),"configured_origin":origin,
+                       "origin_source":"fresh_key_configuration" if origin else "unknown"})
+    return result
 
 KINDS={"lookup","read","write","render","sync","error","task","health"}
 STATUSES={"started","completed","failed","unknown","skipped"}
@@ -99,11 +109,12 @@ def ingest(db,connector_id,app,data):
     db.commit()
     return True
 
-def app_events(db,source="",job_id="",limit=30,offset=0,now=None):
+def app_events(db,source="",job_id="",limit=30,offset=0,now=None,errors_only=False):
     now=now or datetime.now(timezone.utc)
     filters=[DiagnosticAppEvent.created_at>=now-timedelta(hours=24),DiagnosticAppEvent.created_at<=now]
     if source:filters.append(DiagnosticAppEvent.app_code==source)
     if job_id:filters.append(DiagnosticAppEvent.job_id==job_id)
+    if errors_only:filters.append((DiagnosticAppEvent.kind=="error") | DiagnosticAppEvent.status.in_(("failed","unknown")))
     total=int(db.scalar(select(func.count(DiagnosticAppEvent.event_id)).where(*filters)) or 0)
     rows=db.scalars(select(DiagnosticAppEvent).where(*filters).order_by(DiagnosticAppEvent.created_at.desc(),DiagnosticAppEvent.event_id.desc()).offset(offset).limit(limit)).all()
     return {"events":[{"source":r.app_code,"event_id":r.event_id,"request_id":r.request_id,"job_id":r.job_id,
