@@ -16,7 +16,7 @@ def main():
     sent=0
     for row in data["errors"]:
         ident=str(uuid.uuid5(uuid.NAMESPACE_URL,row["fingerprint"]+row["time"]+row["category"]))
-        payload={"event_id":ident,"kind":"error","status":"failed","error_category":row["category"]}
+        payload={"event_id":ident,"kind":"error","status":"failed","error_category":row["category"],"observed_at":row["time"]}
         request=Request(root+"/v1/diagnostics/events",data=json.dumps(payload).encode(),headers={"Content-Type":"application/json","Authorization":"Bearer "+key},method="POST")
         try:
             # No redirects to avoid forwarding the connector credential.

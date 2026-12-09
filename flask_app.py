@@ -628,7 +628,7 @@ def diagnostics_context(db, token=None, notice=None, error=False):
         session.pop('diagnostic_share_token',None)
         token = None
     try:
-        manifest = live_manifest(db)
+        manifest = live_manifest(db,include_test=test_scope_allowed(share) if share else False)
     except Exception as exc:
         app.logger.error('Diagnostic manifest collection failed: %s', type(exc).__name__)
         manifest = {'engine_version': VERSION,
