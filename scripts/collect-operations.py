@@ -117,12 +117,26 @@ def collect(app,conf,now):
         env=dotenv_values(root/".env",interpolate=False) if (root/".env").is_file() else {}
     except (OSError,ValueError,KeyError):payload["state"]="configuration_error";return payload
     version=env.get("APP_VERSION")
+    if not version:
+        # Read only fixed source files, without importing or starting applications.
+        version_files={"ai-engine":"app/diagnostics.py","fresh-chat":"app.py","boban":"app.py"}
+        path=version_files.get(app)
+        if path:
+            try:
+                with (root/path).open(encoding="utf-8") as f:header=f.read(16384)
+                match=re.search(r'^\s*(?:APP_VERSION|VERSION)\s*=\s*[\x27\x22]([0-9.]+)[\x27\x22]',header,re.M)
+                if match:version=match.group(1)
+            except OSError:pass
     if isinstance(version,str) and re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}(?:[-.][A-Za-z0-9.-]{1,20})?",version):payload["version"]=version
     # Engine uses its current runtime database configuration. All other
     # databases use only that application's local .env, never Engine's env.
     try:
         if app=="ai-engine":
-            from app.db import engine as eng
+            from app.db import engine as write_engine
+            # Separate read pool: never return a read-only MariaDB session to the Engine write pool.
+            url=write_engine.url
+            if url.get_backend_name()=="sqlite":url=sqlite_url(root/Path(url.database))
+            eng=db_engine(url)
         else:eng=db_engine(app_database(app,root,env))
         try:
             with eng.connect() as conn:
@@ -131,22 +145,27 @@ def collect(app,conf,now):
                     try:payload["tables"].append(table_snapshot(conn,spec,now,tz))
                     except Exception as exc:payload["tables"].append({"table":spec[0],"meaning":spec[-1],"state":"unavailable","error_category":type(exc).__name__})
         finally:
-            if app!="ai-engine":eng.dispose()
+            eng.dispose()
         payload["database_state"]="ok" if all(t["state"]=="ok" for t in payload["tables"]) else "partial"
     except Exception as exc:
         payload["database_state"]="unavailable";payload["database_error"]=type(exc).__name__
     # Read only exact configured local files. Default candidates are common
     # Passenger/PHP logs under each approved application directory.
-    log_files=conf.get("log_files",["stderr.log","error_log"])
+    configured_log=env.get("FRESH_DIAGNOSTIC_LOG_FILE")
+    explicit_logs="log_files" in conf or bool(configured_log)
+    log_files=conf.get("log_files",[configured_log] if configured_log else ["stderr.log","error_log","error.log","logs/error.log"])
     if not isinstance(log_files,list) or len(log_files)>8:payload["log_state"]="configuration_error"
     else:
         for i,value in enumerate(log_files):
             try:
                 p=Path(value);p=p if p.is_absolute() else root/p
-                if not p.is_file():continue
+                if not p.is_file():
+                    if explicit_logs:payload["logs"].append({"log":f"log_{i+1}","state":"not_found","errors":[]})
+                    continue
                 data=read_errors(str(p.absolute()),now,limit=100,tz_name=str(tz))
                 data["log"]=f"log_{i+1}"
-                data["errors"]=[{k:v for k,v in x.items() if k!="fingerprint"} for x in data.get("errors",[])]
+                for field in ("errors","undated_sample"):
+                    if field in data:data[field]=[{k:v for k,v in x.items() if k!="fingerprint"} for x in data[field]]
                 payload["logs"].append(data)
             except (OSError,ValueError,TypeError):payload["logs"].append({"log":f"log_{i+1}","state":"not_available","errors":[]})
         payload["log_state"]=("ok" if all(x["state"]=="ok" for x in payload["logs"]) else "partial") if payload["logs"] else "not_found"
@@ -159,7 +178,7 @@ def main():
     parser.add_argument("--app",choices=list(APPS))
     parser.add_argument("--apply",action="store_true",help="Save snapshots in Engine (otherwise preview only)")
     args=parser.parse_args()
-    conf=load_app_config(args.config)
+    conf=load_app_config(args.config or (ROOT/"ops-collect.json" if (ROOT/"ops-collect.json").is_file() else None))
     from app.db import SessionLocal,engine
     from app.models import InternalOperationsSnapshot
     if args.apply:InternalOperationsSnapshot.__table__.create(engine,checkfirst=True)

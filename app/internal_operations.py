@@ -79,7 +79,8 @@ def inventory(db,now=None,source=""):
                 item.update(state="stale" if age>900 else p.get("state","unknown"),collection_state=p.get("state","unknown"),
                             database_state=p.get("database_state","unknown"),log_state=p.get("log_state","unknown"),
                             version=p.get("version"),tables=[{k:v for k,v in x.items() if k not in ("rows",)} for x in p.get("tables",[]) if isinstance(x,dict)],
-                            error_count_sample=sum(len(x.get("errors",[])) for x in p.get("logs",[]) if isinstance(x,dict)))
+                            error_count_sample=sum(len(x.get("errors",[])) for x in p.get("logs",[]) if isinstance(x,dict)),
+                            undated_error_count_sample=sum(len(x.get("undated_sample",[])) for x in p.get("logs",[]) if isinstance(x,dict)))
         out.append(item)
     return out
 

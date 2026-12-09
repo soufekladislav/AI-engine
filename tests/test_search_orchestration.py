@@ -412,3 +412,15 @@ def test_internal_collector_safe_sqlite_projection(tmp_path):
         assert "PRIVATE_SENTINEL" not in json.dumps(result)
         with pytest.raises(Exception):conn.execute(text("DELETE FROM ops_job_runs"))
     eng.dispose()
+
+
+def test_internal_undated_log_is_not_counted(tmp_path):
+    from app.diagnostic_log import read_errors
+    from datetime import datetime,timezone
+    p=tmp_path/"stderr.log"
+    p.write_text("Traceback (most recent call last):\n  File \"/private/app.py\", line 42, in start\nModuleNotFoundError: No module named 'docx'\n")
+    data=read_errors(str(p),datetime.now(timezone.utc))
+    assert data["errors"]==[] and data["undated_not_counted"]
+    assert data["undated_sample"][0]["detail_code"]=="missing_module:docx"
+    assert data["undated_sample"][0]["file"]=="app.py"
+    assert "/private/" not in json.dumps(data)
