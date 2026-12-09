@@ -619,35 +619,26 @@ def admin_post_allowed():
     return False
 
 
-def diagnostics_context(db, token=None, notice=None, error=False):
-    # The diagnostics page must remain accessible when collecting the manifest
-    # fails, so administrators can rotate/revoke an already issued share.
+def diagnostics_context(db, token=None, notice=None, error=False, mcp_key=None):
+    # Rendering access controls must never query remote applications or build
+    # the full diagnostic document. All collection happens via the link.
     share = current_share(db)
     token = token or session.get('diagnostic_share_token')
     if not share or (token and not authenticated_share(db, token)):
         session.pop('diagnostic_share_token',None)
         token = None
-    try:
-        manifest = live_manifest(db,include_test=test_scope_allowed(share) if share else False)
-    except Exception as exc:
-        app.logger.error('Diagnostic manifest collection failed: %s', type(exc).__name__)
-        manifest = {'engine_version': VERSION,
-                    'runtime': {'python': 'nedostupné', 'database_driver': 'nedostupná'},
-                    'files': [], 'recent_jobs': []}
-        if not notice:
-            notice = ('Nepodařilo se sestavit diagnostický přehled (' +
-                      type(exc).__name__ + '). Podrobnosti najdeš v serverovém logu.')
-            error = True
-    # A reverse proxy may expose its internal scheme/host via request.url_root.
-    # Build public links from the operator-configured canonical HTTPS origin.
     base=os.getenv('FRESH_PUBLIC_ORIGIN', 'https://aiengine.freshcrackers.cz').rstrip('/')
     mcp_share=current_share(db,slot='mcp')
-    return dict(report=manifest, share=share, token=token,mcp_share=mcp_share,mcp_url=base+'/diagnostics/mcp',
+    return dict(share=share, token=token,mcp_share=mcp_share,mcp_url=base+'/diagnostics/mcp',
                 manifest_url=(base + '/diagnostics/manifest.json?key=' + token) if token else '',
-                summary_url=(base + '/diagnostics/manifest.json?key=' + token + '&section=summary') if token else '',
-                bundle_url=(base + '/diagnostics/support.zip?key=' + token) if token else '',
-                notice=notice, error=error)
+                mcp_key=mcp_key,notice=notice,error=error)
 
+
+def diagnostics_test_opt_in():
+    # The simplified screen has no extra switches. Retain the explicit
+    # operator opt-in through private configuration or the existing POST API.
+    return (request.form.get('include_test')=='1' or
+            os.getenv('FRESH_DIAGNOSTICS_INCLUDE_TESTS','').strip()=='1')
 
 @app.get('/admin/diagnostics')
 @require_admin
@@ -662,7 +653,7 @@ def diagnostics_generate():
     if not admin_post_allowed(): return json_error('Nedůvěryhodný původ formuláře.', 403)
     with SessionLocal() as db:
         try:
-            token, _ = generate_share(db, include_test=request.form.get('include_test')=='1')
+            token, _ = generate_share(db, include_test=diagnostics_test_opt_in())
             session['diagnostic_share_token'] = token
             return render_template('diagnostics.html', **diagnostics_context(
                 db, token=token, notice='Vytvořen nový odkaz. Předchozí klíč je zneplatněn.'))
@@ -685,7 +676,7 @@ def diagnostics_refresh():
                     db, token=token, notice='Manifest aktualizován. Odkaz i původní čas vypršení zůstaly zachovány.'))
             # Browser no longer knows the bearer token (for example after a revisit).
             # Rotate it instead of producing a refreshed snapshot the admin cannot open.
-            token, _ = generate_share(db)
+            token, _ = generate_share(db,include_test=diagnostics_test_opt_in())
             session['diagnostic_share_token'] = token
             return render_template('diagnostics.html', **diagnostics_context(
                 db, token=token, notice='Manifest aktualizován a vytvořen nový 24hodinový odkaz.'))
@@ -711,8 +702,8 @@ def diagnostics_revoke():
 def diagnostics_mcp_enable():
     if not admin_post_allowed():return json_error('Nedůvěryhodný původ formuláře.',403)
     with SessionLocal() as db:
-        key,_=generate_share(db,include_test=request.form.get("include_test")=="1",slot="mcp")
-        return render_template('diagnostics.html',**diagnostics_context(db,notice="MCP přístup aktivní na 24 hodin."),mcp_key=key)
+        key,_=generate_share(db,include_test=diagnostics_test_opt_in(),slot="mcp")
+        return render_template('diagnostics.html',**diagnostics_context(db,mcp_key=key))
 
 @app.post('/admin/diagnostics/mcp/disable')
 @require_admin
@@ -720,7 +711,7 @@ def diagnostics_mcp_disable():
     if not admin_post_allowed():return json_error('Nedůvěryhodný původ formuláře.',403)
     with SessionLocal() as db:
         revoke_share(db,slot="mcp")
-        return render_template('diagnostics.html',**diagnostics_context(db,notice="MCP přístup vypnut."))
+        return render_template('diagnostics.html',**diagnostics_context(db))
 
 @app.post('/diagnostics/mcp')
 def diagnostics_mcp():
@@ -750,9 +741,9 @@ def shared_manifest(token):
         if not share:
             return json_error('Odkaz je neplatný nebo vypršel.', 404)
         try:
-            data = live_manifest(db, section=request.args.get("section","overview"),
+            data = live_manifest(db, section=request.args.get("section","summary"),
                                  source=request.args.get("source",""), job_id=request.args.get("job_id",""),
-                                 limit=request.args.get("limit",30), offset=request.args.get("offset",0),
+                                 limit=request.args.get("limit",50), offset=request.args.get("offset",0),
                                  include_test=test_scope_allowed(share))
         except PermissionError:
             return json_error("Odkaz nemá povolený testovací obsah.",403)
