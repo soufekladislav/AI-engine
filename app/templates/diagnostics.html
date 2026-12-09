@@ -29,9 +29,16 @@
   </div>
 
   {% if token %}
+  <p>JSON pro jednorázovou kontrolu všech hlavních sekcí: <a href="{{ summary_url }}" target="_blank" rel="noopener noreferrer">Souhrnný export</a>.</p>
+  {% for name in report.sections or [] %}<a class="button-link" href="{{ manifest_url }}&amp;section={{ name }}" target="_blank" rel="noopener noreferrer">{{ name }}</a> {% endfor %}
   <details class="diag-secondary"><summary>Diagnostický ZIP pro hlubší kontrolu</summary><p>ZIP obsahuje manifest a bezpečný výběr zdrojových souborů; neobsahuje <code>.env</code>, databázi ani raw logy.</p><div class="copy-row"><input id="bundle-url" class="share-url mono" readonly value="{{ bundle_url }}"><button type="button" onclick="copyField('bundle-url')">Kopírovat</button><a class="button-link" href="{{ bundle_url }}" target="_blank" rel="noreferrer noopener">Stáhnout ZIP</a></div></details>
   {% endif %}
 </section>
+<section class="panel"><h2>Dočasný MCP přístup pro diagnostiku</h2><p>Výchozí stav vypnuto. Pouze čtení, samostatný klíč platný 24 hodin, kdykoliv odvolatelný. Držitel klíče má přístup; nejde o ověření identity ChatGPT. Klíč nepatří do URL ani do veřejného repozitáře.</p>
+<p>Stav: <strong>{{ 'Aktivní do ' ~ (mcp_share.expires_at|prague_time) if mcp_share else 'Vypnuto' }}</strong></p>
+<label>MCP URL<div class="copy-row"><input id="mcp-url" readonly value="{{ mcp_url }}"><button type="button" onclick="copyField('mcp-url')">Kopírovat</button></div></label>
+{% if mcp_key %}<label>Jednorázově zobrazený přístupový klíč<div class="copy-row"><input id="mcp-key" readonly value="{{ mcp_key }}"><button type="button" onclick="copyField('mcp-key')">Kopírovat</button></div></label>{% endif %}
+<div class="action-row"><form method="post" action="/admin/diagnostics/mcp/enable"><label><input type="checkbox" name="include_test" value="1"> Povolit označené testy /diag</label><button>Zapnout / obnovit klíč</button></form>{% if mcp_share %}<form method="post" action="/admin/diagnostics/mcp/disable"><button class="danger">Vypnout</button></form>{% endif %}</div></section>
 <section class="panel"><h2>Obsah manifestu</h2><p>Jeden odkaz, průběžná data: přehled aplikací, úlohy, vyhledávání, chyby, detail úlohy, konfigurace a soubory. Čtenář připojí <code>&amp;section=search</code> nebo jiný filtr ze seznamu v JSON. Data se čtou při každém otevření; platnost klíče a časové okno dat jsou oddělené. Běžný provoz bez textů konverzací. Připojené weby a aplikace v sekci connections; lokální události v events; testovací dotazy a odpovědi v tests pouze u odkazu s povoleným testovacím obsahem.</p>{% if report.applications %}<table><thead><tr><th>Aplikace</th><th>Úlohy za 24 h</th><th>Náklad USD</th></tr></thead><tbody>{% for a in report.applications %}<tr><td>{{ a.source }}</td><td>{{ a.jobs }}</td><td>{{ '%.4f'|format(a.cost_usd) }}</td></tr>{% endfor %}</tbody></table>{% endif %}</section>
 <script>function copyField(id){const el=document.getElementById(id);navigator.clipboard.writeText(el.value).then(()=>{el.select();});}</script>
 {% endblock %}

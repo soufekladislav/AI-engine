@@ -329,3 +329,42 @@ def test_local_event_requires_bound_connector(monkeypatch):
         rows=app_events(db,"test-diagnostic-app")["events"]
         assert rows[0]["event_id"]==event["event_id"]
         assert "connector_id" not in rows[0]
+
+
+def test_mcp_capability_independent_and_revocable():
+    import flask_app as api
+    from app.diagnostic_share import generate,revoke
+    from app.diagnostic_mcp import dispatch
+    with api.SessionLocal() as db:
+        ordinary,_=generate(db)
+        req={"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_diagnostics","arguments":{"access_key":ordinary,"section":"overview"}}}
+        assert dispatch(db,req)["result"]["isError"]
+        token,_=generate(db,slot="mcp")
+        req["params"]["arguments"]["access_key"]=token
+        assert dispatch(db,req)["result"]["structuredContent"]["section"]=="overview"
+        req["params"]["arguments"]["section"]="tests"
+        assert dispatch(db,req)["result"]["isError"]
+        revoke(db,slot="mcp")
+        assert dispatch(db,req)["result"]["isError"]
+        revoke(db)
+    client=api.app.test_client()
+    res=client.post("/diagnostics/mcp",json={"jsonrpc":"2.0","id":2,"method":"tools/list"})
+    assert res.status_code==200 and res.get_json()["result"]["tools"][0]["annotations"]["readOnlyHint"]
+    assert client.post("/diagnostics/mcp",json={},headers={"Origin":"https://evil.example"}).status_code==403
+
+def test_log_projection_and_live_summary(tmp_path):
+    from app.diagnostic_log import read_errors
+    from datetime import datetime,timezone
+    import flask_app as api
+    from app.diagnostics import live_manifest
+    p=tmp_path/"error.log"
+    p.write_text("[09-Dec-2026 10:30:00 UTC] PHP Fatal error: PRIVATE_SENTINEL in /private/wp/test.php on line 23\n[07-Dec-2026 10:30:00 UTC] PHP Warning: old\n")
+    now=datetime(2026,12,9,11,tzinfo=timezone.utc)
+    data=read_errors(str(p),now)
+    assert len(data["errors"])==1 and data["errors"][0]["category"]=="PHP.Fatal.error"
+    assert data["errors"][0]["file"]=="test.php" and data["errors"][0]["line"]==23
+    assert "PRIVATE_SENTINEL" not in json.dumps(data) and "/private/" not in json.dumps(data)
+    with api.SessionLocal() as db,patch("app.diagnostic_events.chat_branch",return_value={"state":"ok"}):
+        summary=live_manifest(db,"summary",now=now)
+        assert all(k in summary for k in ("overview","connections","jobs","search","errors"))
+        assert "tests" not in summary

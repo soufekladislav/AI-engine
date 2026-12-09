@@ -17,15 +17,16 @@ def _hash(token):
 def _aware(dt):
     return dt.replace(tzinfo=timezone.utc) if dt and dt.tzinfo is None else dt
 
-def current(db):
-    row = db.get(DiagnosticShare, 'current')
+def current(db, slot='current'):
+    if slot not in ('current','mcp'):raise ValueError('Invalid share slot')
+    row = db.get(DiagnosticShare, slot)
     if row and _aware(row.expires_at) > utcnow():
         return row
     return None
 
-def authenticated_share(db, token):
+def authenticated_share(db, token, slot='current'):
     """No access if missing/revoked/expired; constant-time digest compare."""
-    row = current(db)
+    row = current(db,slot)
     if not row or not isinstance(token, str) or len(token) > 120:
         return None
     if not secrets.compare_digest(row.token_hash, _hash(token)):
@@ -42,13 +43,14 @@ def snapshot(db):
         raise ValueError('Diagnostický ZIP přesahuje povolenou velikost 12 MiB.')
     return data, bundle
 
-def generate(db, include_test=False):
+def generate(db, include_test=False, slot='current'):
+    if slot not in ('current','mcp'):raise ValueError('Invalid share slot')
     data, bundle = json.dumps({'test_scope':bool(include_test)}), b''
     token = secrets.token_urlsafe(32)
     now = utcnow()
-    row = db.get(DiagnosticShare, 'current')
+    row = db.get(DiagnosticShare, slot)
     if row is None:
-        row = DiagnosticShare(id='current', token_hash=_hash(token),
+        row = DiagnosticShare(id=slot, token_hash=_hash(token),
                               issued_at=now, expires_at=now+timedelta(hours=24),
                               refreshed_at=now, manifest_json=data, bundle_zip=bundle)
         db.add(row)
@@ -72,8 +74,9 @@ def refresh(db):
     db.commit()
     return row
 
-def revoke(db):
-    row = db.get(DiagnosticShare, 'current')
+def revoke(db, slot='current'):
+    if slot not in ('current','mcp'):raise ValueError('Invalid share slot')
+    row = db.get(DiagnosticShare, slot)
     if row:
         db.delete(row)
         db.commit()
