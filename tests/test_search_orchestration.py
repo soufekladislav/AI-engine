@@ -367,7 +367,7 @@ def test_log_projection_and_live_summary(tmp_path):
     with api.SessionLocal() as db,patch("app.diagnostic_events.chat_branch",return_value={"state":"ok"}):
         summary=live_manifest(db,"summary",now=now)
         assert all(k in summary for k in ("overview","connections","jobs","search","errors"))
-        assert "tests" not in summary
+        assert summary["tests"]=={"state":"not_enabled"}
 
 
 def test_internal_operations_registry_and_snapshot():
