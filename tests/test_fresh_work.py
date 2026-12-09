@@ -74,3 +74,38 @@ def test_ema_dialogue_proposal_never_executes(monkeypatch):
     assert out["approval_token"]=="signed"
     assert "Zatím nic nezapsáno" in out["output"]
     assert calls==["ema.tasks.create"]
+
+
+def test_hosted_worker_without_personal_account(monkeypatch):
+    from app import fresh_work
+    import flask_app as engine
+    from flask import g
+    monkeypatch.setattr(engine.settings,"fresh_key_work_enabled",True)
+    monkeypatch.setattr(engine.settings,"fresh_key_ema_origin","https://hub.freshcrackers.cz")
+    monkeypatch.setattr(engine.settings,"fresh_key_approval_secret","test-only-"+"x"*40)
+    monkeypatch.setattr(engine.settings,"fresh_chat_engine_key","service-key")
+    ctx={"app_code":"ema","external_user_id":"123","host_origin":"https://hub.freshcrackers.cz"}
+    calls=[]
+    def post(path,body):
+        calls.append(body)
+        assert body["external_user_id"]=="123"
+        return {"ok":True,"registered":True} if path.endswith("/account") else {"ok":True,"task":{"id":42}}
+    monkeypatch.setattr(fresh_work,"post_ema",post)
+    monkeypatch.setattr(fresh_work,"resolve_ema",lambda *a:pytest.fail("Personal account required"))
+    with engine.app.test_request_context(headers={"X-Fresh-Chat-Service":"service-key"}):
+        g.connector={"id":"worker-connector"}
+        assert engine.hosted_chat_context(ctx)==("ema","123")
+        result=fresh_work.finish_dialogue(None,"hosted:worker-connector","123",ctx,str(uuid.uuid4()),
+            {"operation":"ema.tasks.create","arguments":{"organization_id":1,"title":"Test"},"reply":""},hosted=True)
+        assert not any(b.get("approved") for b in calls)
+        with pytest.raises(fresh_work.WorkError):
+            fresh_work.approve(None,"hosted:other-connector","123",result["approval_token"],hosted_uid="123")
+        with pytest.raises(fresh_work.WorkError):
+            fresh_work.approve(None,"hosted:worker-connector","124",result["approval_token"],hosted_uid="124")
+        assert fresh_work.approve(None,"hosted:worker-connector","123",result["approval_token"],hosted_uid="123")["task"]["id"]==42
+    with engine.app.test_request_context():
+        g.connector={"id":"worker-connector"}
+        with pytest.raises(fresh_work.WorkError):engine.hosted_chat_context(ctx)
+    with engine.app.test_request_context(headers={"X-Fresh-Chat-Service":"service-key"}):
+        g.connector=None
+        with pytest.raises(fresh_work.WorkError):engine.hosted_chat_context(ctx)

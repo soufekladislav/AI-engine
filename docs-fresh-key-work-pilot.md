@@ -13,3 +13,6 @@ must implement explicit human confirmation before calling it. All new work route
 remain disabled by default; configure separate service secrets and verified
 existing Ema account binding before acceptance. No model tool orchestration,
 automatic account linking or production activation is claimed in this PR.
+
+## Hostované aplikace (architektura 1.0)
+Chat předá skutečný zákaznický API klíč provozovatele aplikace jako Bearer a svůj dedikovaný servisní klíč v X-Fresh-Chat-Service (server-only). Engine vyžaduje oba a používá existující connector reserve/settle, ne osobní Chat kredit. /v1/internal/hosted-chat/verify ověřuje konfiguraci bez modelového požadavku. Ema work pilot využívá ověřené lokální ID a kontrolu účtu/ACL v Emě, ne osobní Fresh Key vazbu. Podepsaný návrh váže konektor, lokálního aktéra, operaci a request ID; potvrzení přes /v1/internal/hosted-chat/work/approve. Fresh Key vazby nadále slouží pro přístup k dalším aplikacím. Samostatný Chat a Advisor beze změny. Vyžaduje odpovídající Chat/Ema release a re-pair s existujícím ověřeným konektorem Emy.
