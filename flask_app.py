@@ -1156,6 +1156,50 @@ def execute_search_sync(payload):
         return jsonify(response_for_job(job,getattr(job,"_fresh_output",None),getattr(job,"_fresh_result",None),billing))
 
 
+def hosted_chat_context(context):
+    # A paid customer connector alone cannot assert a private hosted user.
+    # The second credential authenticates the central Chat backend.
+    supplied=request.headers.get("X-Fresh-Chat-Service","")
+    if not supplied or not settings.fresh_chat_engine_key or not secrets.compare_digest(supplied,settings.fresh_chat_engine_key) or not getattr(g,"connector",None):
+        raise fresh_work.WorkError(403,"Verified Chat service and application billing connector required")
+    if not isinstance(context,dict):
+        raise fresh_work.WorkError(400,"Missing application context")
+    app_code=context.get("app_code")
+    external=context.get("external_user_id")
+    import re
+    if not isinstance(app_code,str) or not re.fullmatch(r"[a-z][a-z0-9_-]{1,31}",app_code) or not isinstance(external,str) or not 1<=len(external)<=190:
+        raise fresh_work.WorkError(403,"Invalid hosted identity")
+    return app_code,external
+
+
+@app.post("/v1/internal/hosted-chat/verify")
+@require_api_key
+def verify_hosted_chat():
+    try:
+        # No AI call, no customer account provisioning.
+        hosted_chat_context(request.get_json(silent=True))
+        return jsonify(ok=True)
+    except fresh_work.WorkError as exc:
+        return json_error(str(exc),exc.status)
+
+
+@app.post("/v1/internal/hosted-chat/work/approve")
+@require_api_key
+def approve_hosted_chat_work():
+    if not settings.fresh_key_work_enabled:
+        return json_error("Fresh work is disabled",503)
+    body=request.get_json(silent=True)
+    try:
+        ctx=body.get("application_context") if isinstance(body,dict) else None
+        app_code,actor=hosted_chat_context(ctx)
+        if app_code!="ema":raise fresh_work.WorkError(403,"Unsupported worker")
+        uid=fresh_work.validate_hosted_ema(ctx)
+        with SessionLocal() as db:
+            return jsonify(fresh_work.approve(db,"hosted:"+str(g.connector["id"]),actor,body.get("approval_token"),hosted_uid=uid))
+    except fresh_work.WorkError as exc:
+        return json_error(str(exc),exc.status)
+
+
 @app.post("/v1/engine/run")
 @require_api_key
 def run_engine():
@@ -1163,7 +1207,31 @@ def run_engine():
     if isinstance(payload, tuple):
         return payload
     ema_dialogue=None
-    if getattr(g, "trusted_chat", False):
+    hosted=False
+    if request.headers.get("X-Fresh-Chat-Service") is not None:
+        try:
+            ctx=payload.context.get("application_context")
+            app_code,actor=hosted_chat_context(ctx)
+            hosted=True
+            # Actual connector remains in g.connector: standard reserve/settle,
+            # never personal Chat billing. Record local actor separately.
+            payload.user_id=app_code+":"+actor
+            payload.context.pop("chat_identity",None)
+            import uuid
+            try:
+                rid=str(uuid.UUID(str(payload.context.get("chat_request_id"))))
+            except (ValueError,TypeError):
+                raise fresh_work.WorkError(422,"Hosted Chat requires a UUID request ID")
+            # Same connector + local actor + request is one ledger job.
+            g.paid_chat_job_id=str(uuid.uuid5(uuid.NAMESPACE_URL,
+                "fresh-hosted-chat-v1:"+str(g.connector["id"])+":"+app_code+":"+actor+":"+rid))
+            if settings.fresh_key_work_enabled and app_code=="ema":
+                fresh_work.validate_hosted_ema(ctx)
+                ema_dialogue=("hosted:"+str(g.connector["id"]),actor,ctx,payload.context.get("chat_request_id"))
+                fresh_work.configure_dialogue(payload)
+        except fresh_work.WorkError as exc:
+            return json_error(str(exc),exc.status)
+    elif getattr(g, "trusted_chat", False):
         ctx=payload.context.get("application_context")
         if settings.fresh_key_work_enabled and isinstance(ctx,dict) and ctx.get("app_code")=="ema" and ctx.get("external_user_id"):
             try:
@@ -1194,7 +1262,7 @@ def run_engine():
         with SessionLocal() as db:
             if data.get("result_validated") is not True:
                 raise fresh_work.WorkError(502,"AI work plan was not validated")
-            data.update(fresh_work.finish_dialogue(db,account_id,actor,ctx,rid,data.get("result")))
+            data.update(fresh_work.finish_dialogue(db,account_id,actor,ctx,rid,data.get("result"),**({"hosted":True} if hosted else {})))
         data.pop("result",None)
         return jsonify(data)
     except fresh_work.WorkError as exc:

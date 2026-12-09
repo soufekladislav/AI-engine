@@ -77,3 +77,55 @@ def test_pilot_selects_only_central_ids():
     with pytest.raises(ChatBillingError):enabled_for({},cfg)
     cfg.fresh_chat_customer_billing=False
     assert not enabled_for({},cfg)
+
+
+def test_hosted_chat_charges_operator_for_two_local_actors(monkeypatch):
+    if not os.getenv("DATABASE_URL","").startswith("sqlite:"):
+        pytest.skip("disposable SQLite database required")
+    import flask_app as engine
+    from app.models import CustomerAccount,CreditLedger,JobBilling
+    from app.accounts import create_connector,manually_verify_account,balance
+    from app.cost_accounting import atomic_settle_job
+    monkeypatch.setattr(engine.settings,"fresh_chat_engine_key","hosted-service-test-key")
+    monkeypatch.setattr(engine.settings,"fresh_chat_customer_billing",True)
+    monkeypatch.setattr(engine.settings,"fresh_key_work_enabled",False)
+    with engine.SessionLocal() as db:
+        row=CustomerAccount(email="hosted-worker-payer@example.test",password_hash="external:test")
+        db.add(row);db.flush();aid=row.id
+        db.add(CreditLedger(account_id=aid,delta_credits=1000,entry_type="topup"))
+        db.commit()
+        manually_verify_account(db,aid)
+        connector,key=create_connector(db,aid,"Ema hosted test")
+        cid=connector.id
+    calls=[]
+    def execute(db,job):
+        calls.append(job.id)
+        job.status="completed"
+        job.estimated_cost_usd=.001
+        job.response_payload="ok"
+        db.commit()
+        atomic_settle_job(db,job)
+        return job
+    monkeypatch.setattr(engine,"execute_job",execute)
+    monkeypatch.setattr(engine,"customer_required_reserve",lambda db,payload:20)
+    monkeypatch.setattr(engine.chat_billing,"prepare",lambda *a:pytest.fail("Personal Chat debit must not run"))
+    client=engine.app.test_client()
+    headers={"Authorization":"Bearer "+key,"X-Fresh-Chat-Service":"hosted-service-test-key"}
+    ctx={"app_code":"ema","external_user_id":"123"}
+    assert client.post("/v1/internal/hosted-chat/verify",json=ctx,headers=headers).status_code==200
+    assert client.post("/v1/internal/hosted-chat/verify",json=ctx,headers={"Authorization":"Bearer "+key}).status_code==403
+    assert client.post("/v1/internal/hosted-chat/verify",json=ctx,headers={"Authorization":"Bearer hosted-service-test-key","X-Fresh-Chat-Service":"hosted-service-test-key"}).status_code==403
+    p={"source":"ema","prompt":"Test","context":{"application_context":ctx,"chat_request_id":str(uuid.uuid4())}}
+    response=client.post("/v1/engine/run",json=p,headers=headers)
+    assert response.status_code==200,response.json
+    assert client.post("/v1/engine/run",json=p,headers=headers).status_code==409
+    p["context"]["application_context"]=dict(ctx,external_user_id="124")
+    assert client.post("/v1/engine/run",json=p,headers=headers).status_code==200
+    assert len(calls)==2
+    with engine.SessionLocal() as db:
+        for jid in calls:
+            bill=db.get(JobBilling,jid)
+            assert bill.account_id==aid
+            assert bill.connector_id==cid
+            assert bill.credits_charged>0
+        assert balance(db,aid)<1000

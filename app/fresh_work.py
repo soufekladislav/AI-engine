@@ -127,13 +127,13 @@ def resolve_ema(db,account_id):
     return uid
 
 
-def read(db,account_id,operation,args):
+def read(db,account_id,operation,args,*,hosted_uid=None):
     if operation not in READ or not isinstance(args,dict):
         raise WorkError(400,"Unknown read operation")
     if operation.startswith("ema."):
         if set(args)-{"organization_id","project_id","offset"}:
             raise WorkError(400,"Invalid read arguments")
-        uid=resolve_ema(db,account_id)
+        uid=hosted_uid if hosted_uid is not None else resolve_ema(db,account_id)
         return post_ema("/v1/fresh-key/work",dict(external_user_id=uid,operation=operation[4:],arguments=args))
     if args:
         raise WorkError(400,"Fresh Account read takes no arguments")
@@ -201,18 +201,18 @@ def normalize_args(operation,args):
     return out
 
 
-def propose(db,account_id,chat_actor,operation,args,request_id):
+def propose(db,account_id,chat_actor,operation,args,request_id,*,hosted_uid=None):
     args=normalize_args(operation,args)
     try:
         rid=str(uuid.UUID(str(request_id)))
     except (ValueError,TypeError):
         raise WorkError(400,"UUID request ID is required") from None
-    uid=resolve_ema(db,account_id)
+    uid=hosted_uid if hosted_uid is not None else resolve_ema(db,account_id)
     token=serializer().dumps(dict(account=account_id,actor=chat_actor,uid=uid,operation=operation,args=args,request_id=rid))
     return dict(ok=True,status="awaiting_approval",operation=operation,arguments=args,request_id=rid,approval_token=token)
 
 
-def approve(db,account_id,chat_actor,token):
+def approve(db,account_id,chat_actor,token,*,hosted_uid=None):
     if not isinstance(token,str) or len(token)>32000:
         raise WorkError(400,"Invalid approval")
     try:
@@ -221,7 +221,7 @@ def approve(db,account_id,chat_actor,token):
         raise WorkError(403,"Approval is invalid or expired") from None
     if not isinstance(data,dict) or data.get("account")!=account_id or data.get("actor")!=chat_actor:
         raise WorkError(403,"Approval belongs to another user")
-    uid=resolve_ema(db,account_id)
+    uid=hosted_uid if hosted_uid is not None else resolve_ema(db,account_id)
     if uid!=data.get("uid"):
         raise WorkError(403,"Application account changed")
     op=data.get("operation")
@@ -246,6 +246,22 @@ def validate_ema_dialogue(db,account_id,context):
         raise WorkError(403,"Ema identity differs from Fresh Key")
     if context.get("host_origin")!=get_settings().fresh_key_ema_origin:
         raise WorkError(403,"Ema origin differs from registered connector")
+    return uid
+
+
+def validate_hosted_ema(context):
+    """Only call after authenticating the trusted Chat service AND paid app connector.
+    Host user is independent of payer; Ema confirms active identity and enforces ACL.
+    No customer Fresh Key account is needed for work in the originating app.
+    """
+    if not isinstance(context,dict) or context.get("app_code")!="ema" or context.get("host_origin")!=get_settings().fresh_key_ema_origin:
+        raise WorkError(403,"Ema origin differs from registered connector")
+    uid=context.get("external_user_id")
+    if not isinstance(uid,str) or not re.fullmatch(r"[1-9][0-9]{0,18}",uid):
+        raise WorkError(403,"Invalid Ema actor")
+    state=post_ema("/v1/fresh-key/account",{"external_user_id":uid})
+    if state.get("registered") is not True:
+        raise WorkError(403,"Ema account is not registered or active")
     return uid
 
 
@@ -284,8 +300,13 @@ def task_link(task):
     return get_settings().fresh_key_ema_origin+"/tasks?task="+str(tid)
 
 
-def finish_dialogue(db,account_id,actor,context,request_id,plan):
-    validate_ema_dialogue(db,account_id,context)
+def finish_dialogue(db,account_id,actor,context,request_id,plan,*,hosted=False):
+    if hosted:
+        uid=validate_hosted_ema(context)
+        if actor!=uid:raise WorkError(403,"Host actor changed")
+    else:
+        validate_ema_dialogue(db,account_id,context)
+        uid=None
     if not isinstance(plan,dict) or plan.get("operation") not in DIALOGUE_OPERATIONS or not isinstance(plan.get("arguments"),dict):
         raise WorkError(502,"AI did not provide a valid work plan")
     op,args=plan["operation"],plan["arguments"]
@@ -296,7 +317,7 @@ def finish_dialogue(db,account_id,actor,context,request_id,plan):
         if not nav:raise WorkError(400,"Neznámá sekce Emy")
         return {"output":"V Emě otevři ["+nav[1]+"]("+get_settings().fresh_key_ema_origin+nav[0]+")."}
     if op in WRITE:
-        proposal=propose(db,account_id,actor,op,args,request_id)
+        proposal=propose(db,account_id,actor,op,args,request_id,**({"hosted_uid":uid} if hosted else {}))
         labels={"ema.tasks.create":"Vytvořit úkol","ema.tasks.update":"Upravit úkol","ema.tasks.complete":"Dokončit úkol"}
         fields={"organization_id":"Firma ID","project_id":"Projekt ID","title":"Název","description":"Popis","due_date":"Termín","task_id":"Úkol ID"}
         lines=["**"+labels[op]+" – návrh k potvrzení**"]
@@ -310,7 +331,7 @@ def finish_dialogue(db,account_id,actor,context,request_id,plan):
     for k in ("organization_id","project_id"):
         if k not in args and context.get(k):
             args[k]=int(context[k])
-    result=read(db,account_id,op,args)
+    result=read(db,account_id,op,args,**({"hosted_uid":uid} if hosted else {}))
     items=result.get("items")
     if not isinstance(items,list):raise WorkError(502,"Ema did not return a list")
     total=result.get("total",len(items))
