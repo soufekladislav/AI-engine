@@ -27,7 +27,7 @@ def timestamp(raw):
     except (ValueError,TypeError):return None
 
 def project_manifest(raw,now):
-    if not isinstance(raw,dict) or raw.get("schema")!="fresh.karel.self_audit.v1" or raw.get("app")!="karel":
+    if not isinstance(raw,dict) or raw.get("schema")!="fresh.karel.self_audit.v1" or raw.get("app")!="karel" or raw.get("environment")!="production":
         return {"state":"invalid"}
     stamp=timestamp(raw.get("generated_at"))
     if not stamp:return {"state":"invalid"}
@@ -48,7 +48,12 @@ def project_manifest(raw,now):
         v=integrations.get(k)
         if isinstance(v,dict) and isinstance(v.get("state"),str) and v["state"] in INTEGRATION_STATES:
             t=timestamp(v.get("checked_at"))
-            checked[k]={"state":v["state"],"checked_at":t.isoformat() if t else None}
+            allowed_codes={"invalid","configuration","expired","connector","credits","remote_unavailable","remote_rejected","network","chat_session_failed","github_http_rejected","github_permission","github_probe_failed"}
+            error=v.get("error_code")
+            state=v["state"]
+            if state=="verified" and (not t or not 0<=(now-t).total_seconds()<=86400):state="unverified"
+            checked[k]={"state":state,"checked_at":t.isoformat() if t else None,
+                        "error_code":error if isinstance(error,str) and error in allowed_codes else None}
     counts={k:v for k,v in github.items() if k in ("linked","incomplete","errors","stale","missing") and type(v) is int and 0<=v<=1000000}
     codes=sorted({x for x in findings if isinstance(x,str) and x in FINDINGS})
     db=raw.get("database")
