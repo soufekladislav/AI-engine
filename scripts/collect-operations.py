@@ -14,7 +14,7 @@ from sqlalchemy.engine import make_url
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
-from app.internal_operations import APPS,SOURCES,code,save_snapshot
+from app.internal_operations import APPS,SOURCES,ERROR_STATES,code,save_snapshot
 from app.diagnostic_log import read_errors
 
 def app_database(app,root,env):
@@ -80,20 +80,34 @@ def table_snapshot(conn,spec,now,tz):
     if "id" in cols:selected.append(f"{q('id')} AS local_id")
     for x in metrics:
         if x in cols:selected.append(q(x))
-    rows=conn.execute(text(f"SELECT {','.join(selected)} FROM {q(name)}"+where+f" ORDER BY {tm} DESC LIMIT 50"),params).mappings().all()
-    out=[]
-    for row in rows:
-        t=as_time(row["event_time"],tz)
-        if not t or not now-timedelta(hours=24)<=t<=now:continue
-        item={"time":t.isoformat(),"status":code(row["event_state"])}
-        if "operation" in row:item["operation"]=code(row["operation"])
-        if type(row.get("local_id")) is int:item["local_id"]=row["local_id"]
-        for x in metrics:
-            v=row.get(x)
-            if type(v) is int and 0<=v<=1000000000:item[x]=v
-        out.append(item)
+    def extract(rows):
+        out=[]
+        for row in rows:
+            t=as_time(row["event_time"],tz)
+            if not t or not now-timedelta(hours=24)<=t<=now:continue
+            item={"time":t.isoformat(),"status":code(row["event_state"])}
+            if "operation" in row:item["operation"]=code(row["operation"])
+            if type(row.get("local_id")) is int:item["local_id"]=row["local_id"]
+            for x in metrics:
+                v=row.get(x)
+                if type(v) is int and 0<=v<=1000000000:item[x]=v
+            out.append(item)
+        return out
+    stmt=f"SELECT {','.join(selected)} FROM {q(name)}"
+    out=extract(conn.execute(text(stmt+where+f" ORDER BY {tm} DESC LIMIT 50"),params).mappings())
+    error_params=dict(params)
+    error_where=where
+    if meaning!="incidents":
+        names=[]
+        for i,state in enumerate(sorted(ERROR_STATES)):
+            n=f"err{i}";names.append(":"+n);error_params[n]=state
+        error_where+=f" AND LOWER({q(status)}) IN ({','.join(names)})"
+    error_total=int(conn.execute(text(f"SELECT COUNT(*) FROM {q(name)}"+error_where),error_params).scalar() or 0)
+    errors=extract(conn.execute(text(stmt+error_where+f" ORDER BY {tm} DESC LIMIT 100"),error_params).mappings())
     return {**base,"state":"ok","time_fields":times,"total":total,"statuses":states,"counts_truncated":sum(states.values())!=total,
-            "rows":out,"detail_truncated":total>len(out)}
+            "rows":out,"detail_truncated":total>len(out),"error_rows":errors,"error_total":error_total,
+            "error_detail_truncated":error_total>len(errors)}
+
 
 def load_app_config(config):
     if config is None:return {}
