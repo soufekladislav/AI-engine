@@ -84,6 +84,18 @@ def inventory(db,now=None,source=""):
                             database_error_count_sample=sum(len(x.get("error_rows",[])) for x in p.get("tables",[]) if isinstance(x,dict)),
                             error_count_sample=sum(len(x.get("errors",[])) for x in p.get("logs",[]) if isinstance(x,dict)),
                             undated_error_count_sample=sum(len(x.get("undated_sample",[])) for x in p.get("logs",[]) if isinstance(x,dict)))
+        if app=='karel' and row and item['state'] not in ('expired','not_collected'):
+            from app.karel_manifest import project_manifest, timestamp
+            manifest=p.get('functional_manifest')
+            if isinstance(manifest,dict):
+                stamp=timestamp(manifest.get('generated_at'))
+                if stamp and (now-stamp).total_seconds()>1800:
+                    item['functional_manifest']={'state':'stale','generated_at':stamp.isoformat()}
+                else:
+                    # Snapshot contains only the collector's allowlisted projection.
+                    item['functional_manifest']=manifest
+            else:
+                item['functional_manifest']={'state':'not_collected'}
         out.append(item)
     return out
 
