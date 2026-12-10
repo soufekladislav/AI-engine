@@ -3,7 +3,7 @@ from datetime import datetime, timezone, timedelta
 from app.karel_manifest import project_manifest, CAPABILITIES
 
 def fixture(now):
-    return {"schema":"fresh.karel.self_audit.v1","app":"karel","version":"2.0.0-alpha.43-self-audit",
+    return {"schema":"fresh.karel.self_audit.v1","app":"karel","environment":"production","version":"2.0.0-alpha.43-self-audit",
         "generated_at":now.isoformat(),"database":"verified","database_schema":"verified",
         "capabilities":{k:"implemented" for k in CAPABILITIES},
         "integrations":{k:{"state":"unverified","checked_at":None,"detail":"SECRET"} for k in ("chat","github_read","github_write")},
