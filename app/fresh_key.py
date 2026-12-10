@@ -2663,7 +2663,13 @@ def account_worker_connection(app_code):
 def api_central_link():
     # Connector authenticates the application; its server attests an existing
     # logged-in local user. Never accept email-only matching or raw browser IDs.
-    if _app_code()!="ema" or not getattr(g,"connector",None):
+    # The normal connector namespace is not proof of being the actual Ema
+    # installation: it can be chosen on first use. Require the registered
+    # installation's existing work secret too.
+    service=settings.fresh_key_ema_service_secret
+    supplied=request.headers.get("X-Fresh-Work-Service","")
+    if (_app_code()!="ema" or not getattr(g,"connector",None) or len(service)<32
+        or not secrets.compare_digest(service,supplied)):
         return _api_error("Neověřená aplikace.",403)
     body=request.get_json(silent=True) or {}
     raw=str(body.get("code") or "")
@@ -2677,7 +2683,7 @@ def api_central_link():
         if not row or row.app_code!="ema-central" or row.used_at is not None:
             return _api_error("Připojovací kód je neplatný.",403)
         exp=row.expires_at.replace(tzinfo=timezone.utc) if row.expires_at.tzinfo is None else row.expires_at
-        identity=db.get(FreshKeyIdentity,row.identity_id)
+        identity=db.scalar(select(FreshKeyIdentity).where(FreshKeyIdentity.id==row.identity_id).with_for_update())
         if exp<utcnow() or not identity or not identity.active or not identity.email_verified or identity.email!=email:
             return _api_error("Přihlášený účet Emy neodpovídá ověřenému Fresh účtu nebo kód vypršel.",403)
         bindings=worker_bindings(db,identity.id,"ema")

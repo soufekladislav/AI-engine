@@ -181,3 +181,18 @@ def test_paused_binding_cannot_resolve_worker(monkeypatch):
         def scalars(self,*a):return SimpleNamespace(all=lambda:[SimpleNamespace(external_user_id="12",paused=True)])
     monkeypatch.setattr(fresh_work,"identity_for",lambda *a:SimpleNamespace(id="identity"))
     with pytest.raises(fresh_work.WorkError):fresh_work.bound_user(DB(),"account","ema")
+
+
+def test_central_link_requires_registered_installation_secret(monkeypatch):
+    from app import fresh_key as fk
+    import flask_app as engine
+    from flask import g
+    monkeypatch.setattr(fk.settings,"fresh_key_ema_service_secret","w"*48)
+    with engine.app.test_request_context(json={"code":"a"*56,"external_user_id":"1","email":"a@example.test"}):
+        g.fresh_key_app_code="ema"
+        g.connector={"id":"self-registered-key"}
+        assert fk.api_central_link()[1]==403
+    with engine.app.test_request_context(headers={"X-Fresh-Work-Service":"w"*48},json={"code":"bad"}):
+        g.fresh_key_app_code="ema"
+        g.connector={"id":"registered"}
+        assert fk.api_central_link()[1]==400
