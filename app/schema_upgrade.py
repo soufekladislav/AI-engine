@@ -29,6 +29,16 @@ def ensure_schema_upgrades(engine):
             if column not in fresh:
                 raise
 
+    # Fresh Key: preserve verified binding while centrally suspending its access.
+    if 'fresh_key_identity_bindings' in set(inspect(engine).get_table_names()):
+        table='fresh_key_identity_bindings'
+        if 'paused' not in {c['name'] for c in inspect(engine).get_columns(table)}:
+            try:
+                with engine.begin() as conn:
+                    conn.execute(text('ALTER TABLE fresh_key_identity_bindings ADD COLUMN paused BOOLEAN NOT NULL DEFAULT 0'))
+            except SQLAlchemyError:
+                if 'paused' not in {c['name'] for c in inspect(engine).get_columns(table)}:raise
+
     # v0.5.2: preserve nominal credit/tariff/FX snapshots for newly settled jobs.
     if 'job_billing' in set(inspect(engine).get_table_names()):
         billing_cols = {c['name'] for c in inspect(engine).get_columns('job_billing')}
