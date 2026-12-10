@@ -16,6 +16,7 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from app.internal_operations import APPS,SOURCES,ERROR_STATES,code,save_snapshot
 from app.diagnostic_log import read_errors
+from app.karel_manifest import read_karel_manifest
 
 def app_database(app,root,env):
     raw=env.get("DATABASE_URL") if app!="fresh-chat" else None
@@ -183,6 +184,10 @@ def collect(app,conf,now):
                 payload["logs"].append(data)
             except (OSError,ValueError,TypeError):payload["logs"].append({"log":f"log_{i+1}","state":"not_available","errors":[]})
         payload["log_state"]=("ok" if all(x["state"]=="ok" for x in payload["logs"]) else "partial") if payload["logs"] else "not_found"
+    if app=="karel":
+        payload["functional_manifest"]=read_karel_manifest(root,now)
+        if payload["functional_manifest"].get("version"):
+            payload["version"]=payload["functional_manifest"]["version"]
     payload["state"]="ok" if payload["database_state"]=="ok" and payload["log_state"]=="ok" else "partial"
     return payload
 
