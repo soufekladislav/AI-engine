@@ -24,3 +24,13 @@ def test_stale_report_is_not_verified():
     result=project_manifest(fixture(now-timedelta(minutes=31)),now)
     assert result["state"]=="stale"
     assert "capabilities" not in result
+
+def test_feedback_contains_only_aggregate_status():
+    from app.karel_manifest import feedback_projection
+    now=datetime.now(timezone.utc)
+    row=feedback_projection([{"app":"karel","state":"ok","database_state":"ok",
+        "log_state":"partial","last_collected_at":now.isoformat(),"error_count_sample":3,
+        "raw_log":"SECRET","project_id":5}],now)
+    assert row["apps"][0]["error_count_sample"]==3
+    assert "SECRET" not in json.dumps(row)
+    assert "project_id" not in json.dumps(row)
