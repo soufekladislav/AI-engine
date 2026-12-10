@@ -148,3 +148,27 @@ def test_attach_existing_project_requires_both_accesses(monkeypatch):
     monkeypatch.setattr(fk,"_require_local_access",lambda *a: (_ for _ in ()).throw(PermissionError("No access")))
     with pytest.raises(PermissionError):
         fk.attach_existing_published_project(DB(),identity_id="owner",project_id="link",app_code="ema",local_project_id="local")
+
+
+def test_refresh_ema_inventory_uses_bound_actor_and_only_metadata(monkeypatch):
+    from app import fresh_key as fk, fresh_work
+    from types import SimpleNamespace
+    class DB:
+        def execute(self,*a):return SimpleNamespace(all=lambda:[])
+        def commit(self):pass
+    calls=[]
+    monkeypatch.setattr(fresh_work,"bound_user",lambda db,aid,app:"12")
+    def post(path,body,**kw):
+        assert kw=={"metadata_only":True}
+        assert body["external_user_id"]=="12"
+        assert body["operation"]=="projects.inventory"
+        return {"ok":True,"items":[{"id":7,"name":"Project","organization_name":"Company","role":"viewer"}],"total":1,"offset":0}
+    monkeypatch.setattr(fresh_work,"post_ema",post)
+    monkeypatch.setattr(fk,"sync_local_project",lambda db,**kw:calls.append(kw))
+    account=SimpleNamespace(id="payer")
+    identity=SimpleNamespace(id="identity",active=True,email_verified=True)
+    assert fk.refresh_ema_inventory(DB(),account,identity)==1
+    assert calls==[{"identity_id":"identity","app_code":"ema","external_project_id":"7","name":"Project","organization_name":"Company","role":"viewer"}]
+    monkeypatch.setattr(fresh_work,"post_ema",lambda *a,**kw:{"items":[],"total":1,"offset":0})
+    with pytest.raises(ValueError):fk.refresh_ema_inventory(DB(),account,identity)
+    assert len(calls)==1

@@ -2169,6 +2169,7 @@ def register_fresh_key(app, api_guard, customer_guard):
         # Customer UI in AI Engine. Same underlying service/data as app API.
         bp.route("/account/fresh-key", methods=["GET"], endpoint="account_fresh_key")(customer_guard(account_fresh_key))
         bp.route("/account/fresh-key/links", methods=["POST"], endpoint="account_link_create")(customer_guard(account_link_create))
+        bp.route("/account/fresh-key/apps/ema/refresh", methods=["POST"], endpoint="account_ema_refresh")(customer_guard(account_ema_refresh))
         bp.route("/account/fresh-key/links/<project_id>/attach", methods=["POST"], endpoint="account_link_attach")(customer_guard(account_link_attach))
         bp.route("/account/fresh-key/links/<project_id>/members", methods=["POST"], endpoint="account_link_member_add")(customer_guard(account_member_add))
         bp.route("/account/fresh-key/links/<project_id>/requests", methods=["POST"], endpoint="account_link_request_create")(customer_guard(account_link_request_create))
@@ -2555,7 +2556,70 @@ def account_fresh_key():
             selected_link_id=selected_id, selected_local_id=selected_local_id, selected_project_id=selected_id,
             selected_link=selected_link, selected_project=selected_link, connections=connections, members=members,
             providers=provider_status(), notice=request.args.get("notice", ""), error=request.args.get("error", ""),
+            fk_csrf=session.setdefault("fresh_key_csrf",secrets.token_urlsafe(32)),
         )
+
+
+def check_fk_csrf():
+    expected=session.get("fresh_key_csrf")
+    actual=request.form.get("fk_csrf","")
+    if not isinstance(expected,str) or not secrets.compare_digest(expected,actual):
+        abort(403)
+
+
+def refresh_ema_inventory(db, account, identity):
+    """Refresh only project metadata for the verified linked Ema actor.
+    No data-plane router, AI inference or local access mutations.
+    """
+    from app.fresh_work import bound_user, post_ema
+    if not identity.active or not identity.email_verified:
+        raise PermissionError("Nejprve ověř svůj Fresh účet.")
+    uid=bound_user(db,account.id,"ema")
+    items=[]; total=None; seen=set()
+    for offset in range(0,1000,100):
+        result=post_ema("/v1/fresh-key/work",{
+            "external_user_id":uid,"operation":"projects.inventory","arguments":{"offset":offset}
+        },metadata_only=True)
+        page=result.get("items")
+        count=result.get("total")
+        if type(count) is not int or count<0 or count>1000 or not isinstance(page,list) or len(page)!=min(100,max(0,count-offset)) or result.get("offset")!=offset:
+            raise ValueError("Neúplný inventář projektů Emy.")
+        if total is not None and count!=total:raise ValueError("Projekty se během načítání změnily. Zkus znovu.")
+        total=count
+        for row in page:
+            if (not isinstance(row,dict) or type(row.get("id")) is not int or row["id"]<=0 or row["id"] in seen
+                or not isinstance(row.get("name"),str) or not row["name"].strip()
+                or not isinstance(row.get("organization_name"),str)
+                or row.get("role") not in {"owner","manager","editor","viewer"}):
+                raise ValueError("Ema neposkytla platná metadata projektu.")
+            seen.add(row["id"]);items.append(row)
+        if len(items)==total:break
+    if len(items)!=total:raise ValueError("Inventář projektů není úplný.")
+    for row in items:
+        sync_local_project(db,identity_id=identity.id,app_code="ema",
+            external_project_id=str(row["id"]),name=row["name"],
+            organization_name=row["organization_name"],role=row["role"])
+    # Remove only this identity's stale inventory entries after a complete response.
+    # Shared links, local projects and other identities' rights are untouched.
+    existing=db.execute(select(FreshKeyLocalProject,FreshKeyLocalProjectAccess)
+        .join(FreshKeyLocalProjectAccess,FreshKeyLocalProjectAccess.local_project_id==FreshKeyLocalProject.id)
+        .where(FreshKeyLocalProject.app_code=="ema",FreshKeyLocalProjectAccess.identity_id==identity.id)).all()
+    for local,access in existing:
+        if local.external_project_id not in {str(x) for x in seen}:db.delete(access)
+    db.commit()
+    return len(items)
+
+
+def account_ema_refresh():
+    check_fk_csrf()
+    with SessionLocal() as db:
+        account,identity=_account_identity(db)
+        try:
+            count=refresh_ema_inventory(db,account,identity)
+            return redirect(_append_query("/account/fresh-key",{"notice":"ema_refreshed","count":str(count)}),code=303)
+        except Exception as exc:
+            db.rollback()
+            return redirect(_append_query("/account/fresh-key",{"error":str(exc)[:180]}),code=303)
 
 
 def account_link_create():
@@ -2637,6 +2701,7 @@ def attach_existing_published_project(db, *, identity_id, project_id, app_code, 
 
 
 def account_link_request_create(project_id: str):
+    check_fk_csrf()
     with SessionLocal() as db:
         account, identity = _account_identity(db)
         try:
