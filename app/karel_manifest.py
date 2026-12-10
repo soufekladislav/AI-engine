@@ -1,5 +1,5 @@
 """Strict projection of Karel's private local self-audit; never expose raw JSON."""
-import json,re
+import json,re,os,tempfile
 from datetime import datetime,timezone
 from pathlib import Path
 
@@ -71,3 +71,40 @@ def read_karel_manifest(root,now):
         return project_manifest(raw,now)
     except FileNotFoundError:return {"state":"not_collected"}
     except (OSError,ValueError,TypeError,AttributeError):return {"state":"unavailable"}
+
+# Reverse direction: private, redacted operational overview for Karel's own
+# administrator. This never exports event text, raw logs, keys or project IDs.
+APP_CODES=frozenset(("ai-engine","ema","linda","boban","eda","karel","viki","fresh-chat"))
+COLLECTION_STATES=frozenset(("ok","partial","stale","expired","not_collected","unavailable","disabled","root_missing","configuration_error","unknown"))
+DETAIL_STATES=COLLECTION_STATES|{"not_found","not_available"}
+def feedback_projection(items,now):
+    rows=[]
+    for item in items:
+        if item.get("app") not in APP_CODES:continue
+        row={"app":item["app"]}
+        for key,allowed in (("state",COLLECTION_STATES),("database_state",DETAIL_STATES),("log_state",DETAIL_STATES)):
+            value=item.get(key)
+            row[key]=value if isinstance(value,str) and value in allowed else "unknown"
+        t=timestamp(item.get("last_collected_at"))
+        row["last_collected_at"]=t.isoformat() if t else None
+        for key in ("database_error_count_sample","error_count_sample","undated_error_count_sample"):
+            value=item.get(key)
+            row[key]=value if type(value) is int and 0<=value<=1000000 else None
+        rows.append(row)
+    return {"schema":"fresh.internal.health.v1","generated_at":now.isoformat(),"apps":rows,
+            "coverage":"bounded local collector counts, not full application tests"}
+
+def save_feedback(root,items,now):
+    directory=Path(root)/".fresh-ops"
+    if directory.is_symlink():raise ValueError("Unsafe feedback directory")
+    directory.mkdir(mode=0o700,exist_ok=True)
+    directory.chmod(0o700)
+    path=directory/"health-summary.json"
+    tmp=None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",dir=directory,delete=False) as f:
+            tmp=Path(f.name)
+            json.dump(feedback_projection(items,now),f,ensure_ascii=False)
+        os.replace(tmp,path)
+    finally:
+        if tmp:tmp.unlink(missing_ok=True)
