@@ -1873,6 +1873,16 @@ def customer_required(view):
 from app.fresh_key import register_fresh_key
 register_fresh_key(app, require_fresh_key_api_key, customer_required)
 
+from app.fresh_feedback import register_flask
+def feedback_customer_identity():
+    with SessionLocal() as db:
+        a=db.get(CustomerAccount,session.get('customer_account_id'))
+        if a and a.active and not admin_suspended(db,a.id):
+            return {'id':a.id,'name':a.billing_name or a.company_name,'admin':False}
+    return None
+register_flask(app,'ai-engine',feedback_customer_identity,path='/account/feedback',name='fresh_feedback_account',back='/account',guard=customer_required)
+register_flask(app,'ai-engine',lambda: {'id':'admin:'+settings.admin_user,'name':settings.admin_user,'admin':True},path='/admin/feedback',name='fresh_feedback_admin',back='/admin',guard=require_admin)
+
 class FreshAccountLinkRequired(ValueError):
     """Do not link a pre-existing local account solely because its email matches WordPress."""
 
