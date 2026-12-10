@@ -196,3 +196,44 @@ def test_central_link_requires_registered_installation_secret(monkeypatch):
         g.fresh_key_app_code="ema"
         g.connector={"id":"registered"}
         assert fk.api_central_link()[1]==400
+
+
+def test_ema_health_requires_installation_secret_and_rejects_chat_key(monkeypatch):
+    from app import fresh_key as fk
+    import flask_app as engine
+    from flask import g
+    monkeypatch.setattr(fk.settings,"fresh_key_ema_service_secret","w"*48)
+    with engine.app.test_request_context(headers={"X-Fresh-Work-Service":"w"*48}):
+        g.fresh_key_app_code="ema";g.fresh_key_auth_kind="engine";g.connector=None
+        assert fk.api_ema_health().get_json()["ok"] is True
+        g.fresh_key_auth_kind="chat"
+        assert fk.api_ema_health()[1]==403
+    with engine.app.test_request_context(headers={"X-Fresh-Work-Service":"x"*48}):
+        g.fresh_key_app_code="ema";g.fresh_key_auth_kind="engine";g.connector=None
+        response,status=fk.api_ema_health()
+        assert status==403 and response.get_json()["error_code"]=="service_mismatch"
+
+def test_manifest_errors_include_database_incidents_and_dedicated_failure_sample(monkeypatch):
+    from datetime import datetime, timezone, timedelta
+    from types import SimpleNamespace
+    import json
+    from app import internal_operations as ops
+    now=datetime.now(timezone.utc)
+    stamp=(now-timedelta(minutes=2)).isoformat()
+    recent={"time":stamp,"status":"completed"}
+    failure={"time":stamp,"status":"failed"}
+    incident={"time":stamp,"status":"fk_service_mismatch","operation":"fresh_key_central"}
+    payload={"tables":[{"meaning":"job_runs","rows":[recent],"error_rows":[failure],"error_total":1},
+                       {"meaning":"incidents","rows":[incident],"error_rows":[incident],"error_total":1}],
+             "logs":[]}
+    class DB:
+        def get(self,*args):return SimpleNamespace(payload_json=json.dumps(payload))
+    monkeypatch.setattr(ops,"inventory",lambda *a,**kw:[{"app":"ema","state":"ok"}])
+    result=ops.operations(DB(),now,"ema",errors_only=True)["apps"][0]["tables"]
+    assert result[0]["rows"]==[failure]
+    assert result[1]["rows"]==[incident]
+    assert "error_rows" not in result[0]
+    assert result[0]["error_coverage"]=="dedicated_sample"
+    del payload["tables"][1]["error_rows"]
+    result=ops.operations(DB(),now,"ema",errors_only=True)["apps"][0]["tables"]
+    assert result[1]["rows"]==[incident] and result[1]["error_coverage"]=="legacy_sample"
