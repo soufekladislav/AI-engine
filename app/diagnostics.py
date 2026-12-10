@@ -113,6 +113,9 @@ def report(db, include_jobs=True):
         'providers': {name: {'configured': bool(p.available()), 'guard': guard_states.get(name, {'state':'closed'})} for name,p in providers.items()},
         'fresh_key': {
             'enabled': True,
+            'ema_work': {'enabled': bool(settings.fresh_key_work_enabled),
+                         'service_configured': len(settings.fresh_key_ema_service_secret)>=32,
+                         'origin_configured': settings.fresh_key_ema_origin=="https://hub.freshcrackers.cz"},
             'providers': provider_status(),
             'counts': {
                 'app_bindings': int(db.scalar(select(func.count(FreshKeyAppBinding.id))) or 0),

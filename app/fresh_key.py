@@ -2164,6 +2164,7 @@ def register_fresh_key(app, api_guard, customer_guard):
         bp.route("/v1/fresh-key/sso/exchange", methods=["POST"], endpoint="api_sso_exchange")(api_guard(api_sso_exchange))
         bp.route("/v1/fresh-key/sso/bind", methods=["POST"], endpoint="api_sso_bind")(api_guard(api_sso_bind))
         bp.route("/v1/fresh-key/central-link", methods=["POST"], endpoint="api_central_link")(api_guard(api_central_link))
+        bp.route("/v1/fresh-key/ema/health", methods=["POST"], endpoint="api_ema_health")(api_guard(api_ema_health))
 
         # v0.7.1 public terminology: local projects are only inventoried and
         # then grouped into Fresh Key links. /projects/* remains an alias.
@@ -2582,7 +2583,8 @@ def account_fresh_key():
             local_projects=local_projects, unlinked_local_projects=unlinked, merge_suggestions=merge_suggestions(db, identity.id),
             selected_link_id=selected_id, selected_local_id=selected_local_id, selected_project_id=selected_id,
             selected_link=selected_link, selected_project=selected_link, connections=connections, members=members,
-            providers=provider_status(), notice=request.args.get("notice", ""), error=request.args.get("error", ""),
+            providers=provider_status(), notice=request.args.get("notice", ""),
+            error=EMA_ERRORS.get(request.args.get("ema_error",""),request.args.get("error","")),
             fk_csrf=session.setdefault("fresh_key_csrf",secrets.token_urlsafe(32)),
         )
 
@@ -2653,6 +2655,8 @@ def account_worker_connection(app_code):
         # Ema supports a transparent central-start flow; no local confirmation.
         if app_code!="ema":
             return redirect(_append_query("/account/fresh-key",{"error":"První centrální připojení této aplikace zatím není implementováno."}),code=303)
+        if len(settings.fresh_key_ema_service_secret)<32:
+            return redirect(_append_query("/account/fresh-key",{"ema_error":"service_mismatch"}),code=303)
         raw=secrets.token_urlsafe(42)
         db.add(FreshKeySsoCode(code_hash=hashlib.sha256(raw.encode()).hexdigest(),
             identity_id=identity.id,app_code="ema-central",expires_at=utcnow()+timedelta(minutes=5)))
@@ -2660,38 +2664,66 @@ def account_worker_connection(app_code):
         return redirect(_append_query("https://hub.freshcrackers.cz/account/fresh-key/central",{"code":raw}),code=303)
 
 
-def api_central_link():
-    # Connector authenticates the application; its server attests an existing
-    # logged-in local user. Never accept email-only matching or raw browser IDs.
-    # The normal connector namespace is not proof of being the actual Ema
-    # installation: it can be chosen on first use. Require the registered
-    # installation's existing work secret too.
+EMA_ERRORS={
+    "service_missing":"V Emě chybí EMA_FRESH_WORK_SECRET.",
+    "service_mismatch":"Ověř shodu EMA_FRESH_WORK_SECRET a FRESH_KEY_EMA_SERVICE_SECRET.",
+    "connector_invalid":"AI Engine odmítl API konektor Emy.",
+    "connector_namespace":"API konektor není určený pro Emu nebo jde o klíč Fresh Chat.",
+    "identity_mismatch":"Přihlášený účet Emy neodpovídá ověřenému Fresh účtu.",
+    "code_invalid":"Připojovací kód je neplatný, již použitý nebo vypršel.",
+    "binding_conflict":"Účet je již propojen s jinou identitou; ověř existující vazby.",
+    "engine_unavailable":"AI Engine není dostupný nebo nevrátil platnou odpověď.",
+    "engine_key_missing":"API konektor Emy není ověřený nebo jej nelze rozšifrovat.",
+}
+def _ema_error(code,status=403):
+    return jsonify(ok=False,error=EMA_ERRORS.get(code,"Neplatný požadavek."),error_code=code),status
+
+def _ema_service_error():
+    # Operator and customer keys require the independent Ema installation secret.
+    # Neither key alone can prove the local identity; never accept the Chat key.
+    kind=getattr(g,"fresh_key_auth_kind","")
+    if (_app_code()!="ema" or kind=="chat" or getattr(g,"trusted_chat",False)
+        or not (getattr(g,"connector",None) or kind=="engine")):
+        return "connector_namespace"
     service=settings.fresh_key_ema_service_secret
     supplied=request.headers.get("X-Fresh-Work-Service","")
-    if (_app_code()!="ema" or not getattr(g,"connector",None) or len(service)<32
-        or not secrets.compare_digest(service,supplied)):
-        return _api_error("Neověřená aplikace.",403)
+    if len(service)<32 or not supplied.isascii() or not secrets.compare_digest(service,supplied):
+        return "service_mismatch"
+    return None
+
+def api_ema_health():
+    failure=_ema_service_error()
+    if failure:return _ema_error(failure)
+    return jsonify(ok=True,work_enabled=bool(settings.fresh_key_work_enabled),
+                   origin_configured=settings.fresh_key_ema_origin=="https://hub.freshcrackers.cz")
+
+def api_central_link():
+    failure=_ema_service_error()
+    if failure:return _ema_error(failure)
     body=request.get_json(silent=True) or {}
+    if not isinstance(body,dict) or not isinstance(body.get("email",""),str):
+        return _ema_error("code_invalid",400)
     raw=str(body.get("code") or "")
     uid=str(body.get("external_user_id") or "")
     email=_norm_email(body.get("email"))
     if not re.fullmatch(r"[A-Za-z0-9_-]{56}",raw) or not re.fullmatch(r"[1-9][0-9]{0,18}",uid):
-        return _api_error("Neplatný požadavek Fresh Key.",400)
+        return _ema_error("code_invalid",400)
     with SessionLocal() as db:
         row=db.scalar(select(FreshKeySsoCode).where(
             FreshKeySsoCode.code_hash==hashlib.sha256(raw.encode()).hexdigest()).with_for_update())
         if not row or row.app_code!="ema-central" or row.used_at is not None:
-            return _api_error("Připojovací kód je neplatný.",403)
+            return _ema_error("code_invalid")
         exp=row.expires_at.replace(tzinfo=timezone.utc) if row.expires_at.tzinfo is None else row.expires_at
         identity=db.scalar(select(FreshKeyIdentity).where(FreshKeyIdentity.id==row.identity_id).with_for_update())
-        if exp<utcnow() or not identity or not identity.active or not identity.email_verified or identity.email!=email:
-            return _api_error("Přihlášený účet Emy neodpovídá ověřenému Fresh účtu nebo kód vypršel.",403)
+        if exp<utcnow():return _ema_error("code_invalid")
+        if not identity or not identity.active or not identity.email_verified or _norm_email(identity.email)!=email:
+            return _ema_error("identity_mismatch")
         bindings=worker_bindings(db,identity.id,"ema")
         if bindings:
-            return _api_error("Účet již existuje. Připojení spravuj přímo ve Fresh Key.",409)
+            return _ema_error("binding_conflict",409)
         other=db.scalar(select(FreshKeyIdentityBinding).where(
             FreshKeyIdentityBinding.app_code=="ema",FreshKeyIdentityBinding.external_user_id==uid))
-        if other:return _api_error("Lokální účet je již propojen.",409)
+        if other:return _ema_error("binding_conflict",409)
         db.add(FreshKeyIdentityBinding(identity_id=identity.id,app_code="ema",external_user_id=uid))
         row.used_at=utcnow()
         db.commit()

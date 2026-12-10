@@ -39,6 +39,8 @@ SOURCES={
 }
 # No client names, message contents, project identifiers or provider response bodies.
 # Labels are machine-oriented state codes, not free-form descriptions.
+ERROR_STATES = frozenset({"failed","failure","error","errored","unknown","cancelled","canceled","blocked","timeout","timed_out","rejected","dead","dead_letter","critical","fatal","exception","warning","warn","partial","unavailable"})
+
 def code(value):
     value=str(value or "")
     return value if re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_.-]{0,59}",value) else "other"
@@ -78,7 +80,8 @@ def inventory(db,now=None,source=""):
                 if not isinstance(p,dict):p={}
                 item.update(state="stale" if age>900 else p.get("state","unknown"),collection_state=p.get("state","unknown"),
                             database_state=p.get("database_state","unknown"),log_state=p.get("log_state","unknown"),
-                            version=p.get("version"),tables=[{k:v for k,v in x.items() if k not in ("rows",)} for x in p.get("tables",[]) if isinstance(x,dict)],
+                            version=p.get("version"),tables=[{k:v for k,v in x.items() if k not in ("rows","error_rows")} for x in p.get("tables",[]) if isinstance(x,dict)],
+                            database_error_count_sample=sum(len(x.get("error_rows",[])) for x in p.get("tables",[]) if isinstance(x,dict)),
                             error_count_sample=sum(len(x.get("errors",[])) for x in p.get("logs",[]) if isinstance(x,dict)),
                             undated_error_count_sample=sum(len(x.get("undated_sample",[])) for x in p.get("logs",[]) if isinstance(x,dict)))
         out.append(item)
@@ -113,12 +116,21 @@ def operations(db,now=None,source="",limit=10,offset=0,errors_only=False):
                          "next_offset":offset+limit if offset+limit<len(values) else None})
         item["logs"]=logs
         item["snapshot_window"]=p.get("window")
-        if not errors_only:
-            tables=[]
-            for tab in p.get("tables",[]):
+        tables=[]
+        for tab in p.get("tables",[]):
+            if not isinstance(tab,dict):continue
+            base={k:v for k,v in tab.items() if k not in ("rows","error_rows")}
+            if errors_only:
+                if isinstance(tab.get("error_rows"),list):
+                    values=recent(tab["error_rows"],"time")
+                    base["error_coverage"]="dedicated_sample"
+                else:
+                    values=recent(tab.get("rows",[]),"time")
+                    values=[v for v in values if tab.get("meaning")=="incidents" or str(v.get("status","")).lower() in ERROR_STATES]
+                    base["error_coverage"]="legacy_sample"
+            else:
                 values=recent(tab.get("rows",[]),"time")
-                tables.append({**{k:v for k,v in tab.items() if k!="rows"},
-                               "rows":values[offset:offset+limit],"sample_total":len(values),
-                               "next_offset":offset+limit if offset+limit<len(values) else None})
-            item["tables"]=tables
+            tables.append({**base,"rows":values[offset:offset+limit],"sample_total":len(values),
+                           "next_offset":offset+limit if offset+limit<len(values) else None})
+        item["tables"]=tables
     return {"apps":items,"scope":"first-party Fresh deployments only; latest bounded local snapshot; table counts as of collection time"}
