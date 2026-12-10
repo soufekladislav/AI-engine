@@ -1,0 +1,26 @@
+name: Operational manifest regression
+on:
+  pull_request:
+    paths:
+      - 'app/operational_manifest.py'
+      - 'app/karel_manifest.py'
+      - 'app/internal_operations.py'
+      - 'app/diagnostics.py'
+      - 'scripts/collect-operations.py'
+      - 'tests/test_operational_manifest.py'
+      - 'tests/test_karel_manifest.py'
+      - '.github/workflows/operational-manifest.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  manifest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt pytest
+      - run: python -m py_compile scripts/collect-operations.py app/operational_manifest.py app/karel_manifest.py app/internal_operations.py app/diagnostics.py
+      - run: python -m pytest -q tests/test_operational_manifest.py tests/test_karel_manifest.py
