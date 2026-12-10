@@ -24,7 +24,9 @@ def main():
         body={"jsonrpc":"2.0","id":1,"method":method,"params":params or {}}
         req=urllib.request.Request(args.url,data=json.dumps(body).encode(),headers={"Content-Type":"application/json","Accept":"application/json, text/event-stream"},method="POST")
         with opener.open(req,timeout=25) as response:
-            data=json.loads(response.read(600000))
+            raw=response.read(1200001)
+            if len(raw)>1200000:raise RuntimeError('RPC response exceeded limit')
+            data=json.loads(raw)
             if "error" in data: raise RuntimeError("RPC rejected")
             return data["result"]
     try:
@@ -35,19 +37,21 @@ def main():
             raise RuntimeError("Diagnostic tool missing")
         print("Discovery: OK")
         key=getpass.getpass("Temporary MCP key (not echoed): ")
+        failed=False
         for section in ("overview","connections","operations","errors"):
             params={"access_key":key,"section":section,"limit":5}
             result=rpc("tools/call",{"name":"read_diagnostics","arguments":params})
             if result.get("isError"):
                 print(section+": FAILED (key expired/invalid or section unavailable)")
-                return 1
+                failed=True
+                continue
             data=result.get("structuredContent",{})
             print(section+": OK; generated_at:",data.get("generated_at","unknown"))
             if section=="operations":
                 for app in data.get("apps",[]):
                     print("  "+str(app.get("app","unknown"))+": "+str(app.get("state","unknown"))+
                           "; collected="+str(app.get("last_collected_at","unknown")))
-        return 0
+        return 1 if failed else 0
     except urllib.error.HTTPError as ex:
         print("HTTP FAILED:",ex.code)
     except urllib.error.URLError as ex:
