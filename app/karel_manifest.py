@@ -1,0 +1,73 @@
+"""Strict projection of Karel's private local self-audit; never expose raw JSON."""
+import json,re
+from datetime import datetime,timezone
+from pathlib import Path
+
+CAPABILITIES=frozenset("""
+project_dashboard project_documentation github_issue_kanban github_board_status_write
+github_full_sync github_delta_sync github_milestone_release_overview github_release_deployment
+fresh_chat_host fresh_chat_project_context fresh_chat_work_write_api legacy_chat_runtime
+legacy_chat_archive account_library reusable_component_catalog external_component_auto_discovery
+fresh_core_read fresh_core_write fresh_key_binding project_file_management self_audit
+automatic_issue_creation automatic_code_repair exon_staging_deployment playwright_acceptance
+""".split())
+FINDINGS=frozenset("""
+database_unavailable schema_incomplete chat_not_verified github_read_not_verified github_write_not_verified
+github_snapshot_incomplete github_snapshot_error github_snapshot_stale github_snapshot_missing
+""".split())
+FEATURE_STATES={"implemented","partial","planned","retired"}
+INTEGRATION_STATES={"verified","failed","partial","paired","unverified","not_configured"}
+CHECK_STATES={"verified","failed","unverified","unavailable"}
+
+def timestamp(raw):
+    if not isinstance(raw,str) or len(raw)>40:return None
+    try:
+        dt=datetime.fromisoformat(raw)
+        return dt.astimezone(timezone.utc) if dt.tzinfo else None
+    except (ValueError,TypeError):return None
+
+def project_manifest(raw,now):
+    if not isinstance(raw,dict) or raw.get("schema")!="fresh.karel.self_audit.v1" or raw.get("app")!="karel":
+        return {"state":"invalid"}
+    stamp=timestamp(raw.get("generated_at"))
+    if not stamp:return {"state":"invalid"}
+    age=(now-stamp).total_seconds()
+    if age<0:return {"state":"invalid"}
+    if age>1800:return {"state":"stale","generated_at":stamp.isoformat()}
+    version=raw.get("version")
+    if not isinstance(version,str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}(?:[-.][A-Za-z0-9.-]{1,60})?",version):version=None
+    capabilities=raw.get("capabilities")
+    integrations=raw.get("integrations")
+    github=raw.get("github")
+    findings=raw.get("findings")
+    if not all(isinstance(x,dict) for x in (capabilities,integrations,github)) or not isinstance(findings,list):
+        return {"state":"invalid"}
+    features={k:v for k,v in capabilities.items() if k in CAPABILITIES and isinstance(v,str) and v in FEATURE_STATES}
+    checked={}
+    for k in ("chat","github_read","github_write"):
+        v=integrations.get(k)
+        if isinstance(v,dict) and isinstance(v.get("state"),str) and v["state"] in INTEGRATION_STATES:
+            t=timestamp(v.get("checked_at"))
+            checked[k]={"state":v["state"],"checked_at":t.isoformat() if t else None}
+    counts={k:v for k,v in github.items() if k in ("linked","incomplete","errors","stale","missing") and type(v) is int and 0<=v<=1000000}
+    codes=sorted({x for x in findings if isinstance(x,str) and x in FINDINGS})
+    db=raw.get("database")
+    schema=raw.get("database_schema")
+    db=db if isinstance(db,str) and db in CHECK_STATES else "unverified"
+    schema=schema if isinstance(schema,str) and schema in CHECK_STATES else "unverified"
+    complete=set(features)==CAPABILITIES and len(checked)==3 and len(counts)==5
+    status="attention" if codes or db!="verified" or schema!="verified" or any(v["state"]!="verified" for v in checked.values()) or any(counts.get(k,0) for k in ("incomplete","errors","stale","missing")) else "ok"
+    return {"state":status if complete else "partial","generated_at":stamp.isoformat(),
+            "version":version,"capabilities":features,"integrations":checked,"github":counts,
+            "database":db,"database_schema":schema,"findings":codes,"repair_policy":"proposal_only",
+            "source":"private_local_karel_self_audit","coverage":"source inventory and bounded operational observations; not end-to-end testing"}
+
+def read_karel_manifest(root,now):
+    path=Path(root)/"storage"/"self-audit.json"
+    try:
+        if path.is_symlink() or path.parent.is_symlink() or path.stat().st_size>32768:
+            return {"state":"invalid"}
+        with path.open(encoding="utf-8") as f:raw=json.load(f)
+        return project_manifest(raw,now)
+    except FileNotFoundError:return {"state":"not_collected"}
+    except (OSError,ValueError,TypeError,AttributeError):return {"state":"unavailable"}
