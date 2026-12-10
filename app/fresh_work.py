@@ -88,12 +88,13 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def post_ema(path,body):
+def post_ema(path,body,*,metadata_only=False):
     cfg=get_settings()
     origin=cfg.fresh_key_ema_origin
     secret=cfg.fresh_key_ema_service_secret
     parsed=urlsplit(origin)
-    if (not cfg.fresh_key_work_enabled or len(secret)<32 or parsed.scheme!="https"
+    metadata_allowed = metadata_only and path=="/v1/fresh-key/work" and body.get("operation")=="projects.inventory"
+    if (not (cfg.fresh_key_work_enabled or metadata_allowed) or len(secret)<32 or parsed.scheme!="https"
         or not parsed.hostname or parsed.username or parsed.password or parsed.path
         or parsed.query or parsed.fragment or origin!="https://"+parsed.netloc):
         raise WorkError(503,"Ema work connector is unavailable")

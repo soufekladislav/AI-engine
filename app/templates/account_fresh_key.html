@@ -8,14 +8,15 @@
     <details><summary>Jak připojit existující účet?</summary><p>1. Přihlas se do příslušné aplikace. 2. V nastavení účtu vyber Fresh Key a potvrď propojení se svým účtem AI Engine. 3. Propoj odpovídající projekty níže, pokud spolu souvisejí. Propojení účtu nezakládá nový účet ani placené předplatné. Dostupnost této funkce se liší podle aplikace.</p><p><a href="https://hub.freshcrackers.cz/account">Přejít k nastavení účtu Emy →</a></p></details>
   </header>
   <section class="fk-panel"><div class="fk-title"><div><h2>Moji virtuální pracovníci</h2><p class="muted">Vazby účtů, nikoli stav předplatného nebo oprávnění k AI.</p></div></div>
-  <div class="fk-workers">{% for item in my_apps if item.code in worker_desc and item.state in ('linked','active') %}<article class="fk-worker"><span class="fk-avatar">{{ item.label[0] }}</span><div><h3>{{ item.label }}</h3><p>{{ worker_desc[item.code] }}</p><span class="fk-linked">Účet propojen</span>{% if worker_urls.get(item.code) %}<a class="fk-action" href="{{ worker_urls[item.code] }}">Otevřít nastavení →</a>{% endif %}</div></article>{% else %}<p class="muted">Zatím nemáš propojeného virtuálního pracovníka.</p>{% endfor %}</div>
+  <div class="fk-workers">{% for item in my_apps if item.code in worker_desc and item.state in ('linked','active') %}<article class="fk-worker"><span class="fk-avatar">{{ item.label[0] }}</span><div><h3>{{ item.label }}</h3><p>{{ worker_desc[item.code] }}</p><span class="fk-linked">Účet propojen</span>{% if item.code == 'ema' %}<form method="post" action="/account/fresh-key/apps/ema/refresh"><input type="hidden" name="fk_csrf" value="{{ fk_csrf }}"><button type="submit" class="secondary">Načíst projekty z Emy</button></form>{% endif %}{% if worker_urls.get(item.code) %}<a class="fk-action" href="{{ worker_urls[item.code] }}">Otevřít nastavení →</a>{% endif %}</div></article>{% else %}<p class="muted">Zatím nemáš propojeného virtuálního pracovníka.</p>{% endfor %}</div>
   </section>
   <section class="fk-panel"><h2>Další pracovníci</h2><p class="muted">Objev funkce pracovníků a připoj účet, který již používáš. Pětidenní test a paušální tarify připravujeme.</p><div class="fk-workers">{% for item in my_apps if item.code in worker_desc and item.state not in ('linked','active') %}<article class="fk-worker"><span class="fk-avatar fk-unconnected">{{ item.label[0] }}</span><div><h3>{{ item.label }}</h3><p>{{ worker_desc[item.code] }}</p><span class="fk-unlinked-label">Účet není propojen</span>{% if worker_urls.get(item.code) %}<a class="fk-action" href="{{ worker_urls[item.code] }}">Připojit existující účet →</a>{% else %}<small>Propojení v příslušné aplikaci</small>{% endif %}</div></article>{% else %}<p class="muted">Všichni pracovníci jsou propojeni.</p>{% endfor %}</div></section>
   <details class="fk-panel"><summary><strong>Základní služby a kredity</strong></summary><p class="muted">Samostatný Fresh Chat využívá kredity AI Enginu. Fresh Key je datové propojení.</p><div class="fk-list">{% for item in my_apps if item.code not in worker_desc %}<div class="fk-compact-row"><strong>{% if worker_urls.get(item.code) %}<a href="{{ worker_urls[item.code] }}">{{ item.label }}</a>{% else %}{{ item.label }}{% endif %}</strong><span>{{ {'active':'Aktivní','linked':'Propojeno','not_linked':'Není propojeno'}.get(item.state,'Neověřeno') }}</span></div>{% endfor %}</div><p><a href="/account#buy-credits">Kredity a dobíjení →</a></p></details>
 </div>
 
 {% if notice %}<div class="notice success">
-  {% if notice == 'request_sent' %}Návrh byl odeslán do cílové aplikace a čeká na potvrzení.
+  {% if notice == 'ema_refreshed' %}Seznam dostupných projektů Emy byl aktualizován. Nyní je můžeš přiřadit k Fresh Key.
+  {% elif notice == 'request_sent' %}Návrh byl odeslán do cílové aplikace a čeká na potvrzení.
   {% elif notice == 'merged' %}Propojení byla sloučena. Lokální projekty ani jejich pracovní data se nezměnily.
   {% elif notice == 'detached' %}Aplikace byla z Propojení odpojena. Lokální projekt zůstal zachovaný.
   {% elif notice == 'attached' %}Projekt byl připojen k existujícímu Propojení.
@@ -76,6 +77,7 @@
             <details class="fk-connect-app">
               <summary class="buttonish">+ Připojit další App</summary>
               <form method="post" action="/account/fresh-key/links/{{ p.id }}/requests" class="fk-request-form" data-fk-request-form>
+                <input type="hidden" name="fk_csrf" value="{{ fk_csrf }}">
                 <label>Aplikace
                   <select name="target_app_code" required data-fk-app-select>
                     <option value="">Vyber aplikaci…</option>
