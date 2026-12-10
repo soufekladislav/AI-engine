@@ -16,7 +16,7 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from app.internal_operations import APPS,SOURCES,ERROR_STATES,code,save_snapshot
 from app.diagnostic_log import read_errors
-from app.karel_manifest import read_karel_manifest
+from app.karel_manifest import read_karel_manifest,save_feedback
 
 def app_database(app,root,env):
     raw=env.get("DATABASE_URL") if app!="fresh-chat" else None
@@ -211,4 +211,11 @@ def main():
                 with SessionLocal() as db:save_snapshot(db,app,p,now)
             except Exception as exc:print(app,"write_failed",type(exc).__name__);continue
         print(app,p["state"],"db="+p.get("database_state","unknown"),"logs="+p.get("log_state","unknown"))
+    if args.apply:
+        try:
+            from app.internal_operations import inventory
+            with SessionLocal() as db:
+                save_feedback(ROOT,inventory(db,now),now)
+        except Exception as exc:
+            print("karel feedback export failed",type(exc).__name__)
 if __name__=="__main__":main()
