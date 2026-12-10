@@ -319,7 +319,7 @@ def live_manifest(db, section="overview", source="", job_id="", limit=30, offset
         result["internal_apps"]=internal.inventory(db,now)
         result["registered_apps"]=support.app_registry(db)
         result["chat"]=support.chat_branch("connections")
-        result["coverage"]={"engine_jobs":"automatic","fresh_key_bindings":"registered not necessarily online","local_events":"requires app reporter","raw_logs":"not exported"}
+        result["coverage"]={"engine_jobs":"automatic","fresh_key_bindings":"registered not necessarily online","local_events":"requires app reporter","raw_logs":"not exported","functional_manifests":"per-application source projection in internal_apps[].functional_manifest; missing or stale is explicit, declared features are not live verification"}
         return result
     if section in ("events","advisor_runs","tests"):
         if section=="tests" and not include_test:raise PermissionError("Test scope required")

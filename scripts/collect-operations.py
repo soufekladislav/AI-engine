@@ -16,6 +16,8 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from app.internal_operations import APPS,SOURCES,ERROR_STATES,code,save_snapshot
 from app.diagnostic_log import read_errors
+from app.karel_manifest import save_feedback
+from app.operational_manifest import read_application_manifest
 
 def app_database(app,root,env):
     raw=env.get("DATABASE_URL") if app!="fresh-chat" else None
@@ -101,7 +103,11 @@ def table_snapshot(conn,spec,now,tz):
         names=[]
         for i,state in enumerate(sorted(ERROR_STATES)):
             n=f"err{i}";names.append(":"+n);error_params[n]=state
-        error_where+=f" AND LOWER({q(status)}) IN ({','.join(names)})"
+        predicate=f"LOWER({q(status)}) IN ({','.join(names)})"
+        if meaning=="project_events":
+            predicate+=" OR "+" OR ".join(f"LOWER({q(status)}) LIKE :suffix{i} ESCAPE '!'" for i in range(4))
+            for i,suffix in enumerate(("failed","error","failure","rejected")):error_params[f"suffix{i}"]="%!_"+suffix
+        error_where+=" AND ("+predicate+")"
     error_total=int(conn.execute(text(f"SELECT COUNT(*) FROM {q(name)}"+error_where),error_params).scalar() or 0)
     errors=extract(conn.execute(text(stmt+error_where+f" ORDER BY {tm} DESC LIMIT 100"),error_params).mappings())
     return {**base,"state":"ok","time_fields":times,"total":total,"statuses":states,"counts_truncated":sum(states.values())!=total,
@@ -183,6 +189,9 @@ def collect(app,conf,now):
                 payload["logs"].append(data)
             except (OSError,ValueError,TypeError):payload["logs"].append({"log":f"log_{i+1}","state":"not_available","errors":[]})
         payload["log_state"]=("ok" if all(x["state"]=="ok" for x in payload["logs"]) else "partial") if payload["logs"] else "not_found"
+    payload["functional_manifest"]=read_application_manifest(root,app,now)
+    if payload["functional_manifest"].get("version"):
+        payload["version"]=payload["functional_manifest"]["version"]
     payload["state"]="ok" if payload["database_state"]=="ok" and payload["log_state"]=="ok" else "partial"
     return payload
 
@@ -206,4 +215,11 @@ def main():
                 with SessionLocal() as db:save_snapshot(db,app,p,now)
             except Exception as exc:print(app,"write_failed",type(exc).__name__);continue
         print(app,p["state"],"db="+p.get("database_state","unknown"),"logs="+p.get("log_state","unknown"))
+    if args.apply:
+        try:
+            from app.internal_operations import inventory
+            with SessionLocal() as db:
+                save_feedback(ROOT,inventory(db,now),now)
+        except Exception as exc:
+            print("karel feedback export failed",type(exc).__name__)
 if __name__=="__main__":main()

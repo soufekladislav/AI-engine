@@ -82,8 +82,22 @@ def inventory(db,now=None,source=""):
                             database_state=p.get("database_state","unknown"),log_state=p.get("log_state","unknown"),
                             version=p.get("version"),tables=[{k:v for k,v in x.items() if k not in ("rows","error_rows")} for x in p.get("tables",[]) if isinstance(x,dict)],
                             database_error_count_sample=sum(len(x.get("error_rows",[])) for x in p.get("tables",[]) if isinstance(x,dict)),
+                            database_error_count_reported=sum(x.get("error_total",0) for x in p.get("tables",[]) if isinstance(x,dict) and type(x.get("error_total")) is int),
                             error_count_sample=sum(len(x.get("errors",[])) for x in p.get("logs",[]) if isinstance(x,dict)),
                             undated_error_count_sample=sum(len(x.get("undated_sample",[])) for x in p.get("logs",[]) if isinstance(x,dict)))
+        item["functional_manifest"]={"state":"not_collected" if item["state"]!="expired" else "stale"}
+        if row and item["state"] not in ("expired","not_collected"):
+            from app.karel_manifest import timestamp
+            manifest=p.get('functional_manifest')
+            if isinstance(manifest,dict):
+                stamp=timestamp(manifest.get('generated_at'))
+                if stamp and (now-stamp).total_seconds()>1800:
+                    item['functional_manifest']={'state':'stale','generated_at':stamp.isoformat()}
+                else:
+                    # Snapshot contains only the collector's allowlisted projection.
+                    item['functional_manifest']=manifest
+            else:
+                item['functional_manifest']={'state':'not_collected'}
         out.append(item)
     return out
 
@@ -126,7 +140,7 @@ def operations(db,now=None,source="",limit=10,offset=0,errors_only=False):
                     base["error_coverage"]="dedicated_sample"
                 else:
                     values=recent(tab.get("rows",[]),"time")
-                    values=[v for v in values if tab.get("meaning")=="incidents" or str(v.get("status","")).lower() in ERROR_STATES]
+                    values=[v for v in values if tab.get("meaning")=="incidents" or str(v.get("status","")).lower() in ERROR_STATES or (tab.get("meaning")=="project_events" and str(v.get("status","")).lower().endswith(("_failed","_error","_failure","_rejected")))]
                     base["error_coverage"]="legacy_sample"
             else:
                 values=recent(tab.get("rows",[]),"time")
