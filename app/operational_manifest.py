@@ -4,7 +4,7 @@ Fixed private per-app file. Only registered capability / integration / finding
 codes are accepted. Unknown fields are never forwarded. Fresh Chat additionally
 has a fixed existing public inventory endpoint; its claims are NOT live tests.
 """
-from datetime import timezone
+from datetime import datetime, timezone
 import json,re
 from pathlib import Path
 import httpx
@@ -85,7 +85,7 @@ def read_chat_inventory(now):
         app=raw.get("application")
         features=raw.get("features")
         stamp=timestamp(raw.get("generated_at"))
-        if raw.get("schema")!="fresh-app-manifest/1" or not isinstance(app,dict) or app.get("service")!="fresh-ai-chat" or app.get("environment")!="production" or not isinstance(features,dict) or not stamp or not 0<=(now-stamp).total_seconds()<=1800:
+        if raw.get("schema")!="fresh-app-manifest/1" or not isinstance(app,dict) or app.get("service")!="fresh-ai-chat" or app.get("environment")!="production" or not isinstance(features,dict) or not stamp or not 0<=(datetime.now(timezone.utc)-stamp).total_seconds()<=1800:
             return {"state":"invalid"}
         caps={k:("declared_enabled" if v else "declared_disabled") for k,v in features.items() if k in APP_FEATURES["fresh-chat"].split() and type(v) is bool}
         return {"state":"partial","generated_at":stamp.isoformat(),"version":version(app.get("version")),
