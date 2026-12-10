@@ -319,7 +319,7 @@ def live_manifest(db, section="overview", source="", job_id="", limit=30, offset
         result["internal_apps"]=internal.inventory(db,now)
         result["registered_apps"]=support.app_registry(db)
         result["chat"]=support.chat_branch("connections")
-        result["coverage"]={"engine_jobs":"automatic","fresh_key_bindings":"registered not necessarily online","local_events":"requires app reporter","raw_logs":"not exported"}
+        result["coverage"]={"engine_jobs":"automatic","fresh_key_bindings":"registered not necessarily online","local_events":"requires app reporter","raw_logs":"not exported","karel_functional_manifest":"private collector snapshot; inspect internal_apps.karel.functional_manifest for findings and coverage"}
         return result
     if section in ("events","advisor_runs","tests"):
         if section=="tests" and not include_test:raise PermissionError("Test scope required")
