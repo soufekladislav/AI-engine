@@ -22,7 +22,7 @@ APPS={
 SOURCES={
  "ema":[("ops_job_runs","state",("finished_at","started_at"),"name",("processed","failed"),"job_runs"),
         ("assistant_message_attempts","state",("created_at",),None,(),"assistant_attempts"),
-        ("ops_incidents","category",("occurred_at",),None,(),"incidents")],
+        ("ops_incidents","category",("occurred_at",),"endpoint",(),"incidents")],
  "linda":[("task_queue","status",("updated_at","finished_at","created_at"),"type",("attempts","progress"),"jobs")],
  "boban":[("jobs","status",("updated_at","finished_at","created_at"),"job_type",("attempts",),"jobs"),
           ("engine_runs","status",("created_at",),"task_type",("http_status","latency_ms"),"engine_runs")],

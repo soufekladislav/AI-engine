@@ -19,7 +19,7 @@
   {% endif %}
 </section>
 <section class="panel diag-simple">
-  <div class="panelhead"><div><h2>Dočasný MCP přístup</h2><p>Pouze čtení na 24 hodin. Přístup má držitel klíče.</p></div>
+  <div class="panelhead"><div><h2>Dočasný MCP přístup</h2><p>Pouze čtení na 24 hodin. Přístup má držitel klíče. <a href="/diagnostics/mcp/health" target="_blank" rel="noopener noreferrer">Ověřit dostupnost endpointu</a> (nikoli dat ani klíče).</p></div>
   {% if mcp_share %}
   <form method="post" action="/admin/diagnostics/mcp/disable"><button class="danger" type="submit">Vypnout</button></form>
   {% else %}

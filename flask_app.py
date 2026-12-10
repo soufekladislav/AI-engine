@@ -713,18 +713,49 @@ def diagnostics_mcp_disable():
         revoke_share(db,slot="mcp")
         return render_template('diagnostics.html',**diagnostics_context(db))
 
+@app.get('/diagnostics/mcp/health')
+def diagnostics_mcp_health():
+    # Transport-only probe: no authentication or database/tenant information.
+    response = jsonify({"status":"ok","transport":"streamable-http","method":"POST",
+                        "endpoint":"/diagnostics/mcp","protocol_versions":["2025-03-26","2025-06-18","2025-11-25"]})
+    response.headers["Cache-Control"]="no-store"
+    return response
+
 @app.post('/diagnostics/mcp')
 def diagnostics_mcp():
     from app.diagnostic_mcp import dispatch
+    from werkzeug.exceptions import RequestEntityTooLarge
+    def private(response):
+        response = app.make_response(response)
+        response.headers["Cache-Control"]="private, no-store, max-age=0"
+        response.headers["Pragma"]="no-cache"
+        response.headers["X-Robots-Tag"]="noindex, nofollow, noarchive"
+        return response
     origin=request.headers.get("Origin")
     allowed={"https://chatgpt.com","https://www.chatgpt.com",os.getenv("FRESH_PUBLIC_ORIGIN","https://aiengine.freshcrackers.cz").rstrip("/")}
-    if origin and origin not in allowed:return json_error("Origin not allowed",403)
-    if request.content_length is None or request.content_length>16384:return json_error("Invalid request size",413)
-    body=request.get_json(silent=True)
-    with SessionLocal() as db:
-        response=dispatch(db,body)
-    if response is None:return Response(status=202)
-    return jsonify(response)
+    if origin and origin not in allowed:return private(json_error("Origin not allowed",403))
+    if request.content_length is not None and request.content_length>16384:
+        return private(json_error("Invalid request size",413))
+    # Chunked requests can lack Content-Length; bound the actual read too.
+    request.max_content_length=16384
+    try:
+        raw=request.get_data(cache=False)
+    except RequestEntityTooLarge:
+        return private(json_error("Invalid request size",413))
+    if len(raw)>16384:return private(json_error("Invalid request size",413))
+    try:
+        body=json.loads(raw)
+    except (ValueError,TypeError):
+        return private((jsonify({"jsonrpc":"2.0","id":None,"error":{"code":-32700,"message":"Parse error"}}),400))
+    try:
+        with SessionLocal() as db:
+            response=dispatch(db,body)
+    except Exception as exc:
+        # Never log the body or access_key.
+        app.logger.error("Diagnostic MCP unavailable: %s",type(exc).__name__)
+        return private(json_error("Diagnostic data unavailable",503))
+    if response is None:return private(Response(status=202))
+    return private(jsonify(response))
 
 
 def test_scope_allowed(share):
