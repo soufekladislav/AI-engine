@@ -48,7 +48,7 @@ def project_manifest(raw,now):
         v=integrations.get(k)
         if isinstance(v,dict) and isinstance(v.get("state"),str) and v["state"] in INTEGRATION_STATES:
             t=timestamp(v.get("checked_at"))
-            allowed_codes={"invalid","configuration","expired","connector","credits","remote_unavailable","remote_rejected","network","chat_session_failed","github_http_rejected","github_permission","github_probe_failed"}
+            allowed_codes={"invalid","configuration","expired","connector","credits","remote_unavailable","remote_rejected","network","chat_session_failed","disabled","user_not_enabled","host_auth","origin_mismatch","callback_denied","callback_unavailable","billing_changed","context_size","context_invalid","session_prepare","identity_failed","session_schema_missing","session_database_unavailable","engine_key_rejected","engine_unavailable","github_http_rejected","github_permission","github_probe_failed"}
             error=v.get("error_code")
             state=v["state"]
             if state=="verified" and (not t or not 0<=(now-t).total_seconds()<=86400):state="unverified"
