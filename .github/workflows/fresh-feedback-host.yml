@@ -17,3 +17,13 @@ jobs:
       - run: python -m py_compile app/fresh_feedback.py flask_app.py
       - run: python tests/test_fresh_feedback_host.py
       - run: node --check app/static/fresh-feedback.js
+      - run: python scripts/package-search-release.py
+      - run: |
+          python - <<'PY'
+          import json,zipfile
+          expected={'app/fresh_feedback.py','app/templates/fresh_feedback.html','app/templates/base.html','app/templates/account_base.html','app/static/fresh-feedback.js','app/static/fresh-feedback.css','app/static/fresh-feedback-page.css'}
+          manifest=json.load(open('download/manifest.json'))
+          with zipfile.ZipFile('download/fresh-ai-engine.zip') as archive:
+              assert expected <= set(archive.namelist())
+              assert expected <= set(manifest['files'])
+          PY
