@@ -39,7 +39,7 @@ def bound_user(db,account_id,app):
     rows=db.scalars(select(FreshKeyIdentityBinding).where(
         FreshKeyIdentityBinding.identity_id==identity.id,
         FreshKeyIdentityBinding.app_code==app)).all()
-    if len(rows)!=1:
+    if len(rows)!=1 or getattr(rows[0],"paused",False):
         raise WorkError(403,"No unique existing app account is linked")
     return rows[0].external_user_id
 
@@ -55,7 +55,9 @@ def inventory(db,account_id,check_live=False,chat_session=False):
     identity=identity_for(db,account_id)
     bindings=db.scalars(select(FreshKeyIdentityBinding).where(
         FreshKeyIdentityBinding.identity_id==identity.id)).all() if identity else []
-    codes={b.app_code for b in bindings}
+    codes={b.app_code for b in bindings if not getattr(b,"paused",False)}
+    paused={b.app_code for b in bindings if getattr(b,"paused",False)}
+    if "webbooster" in paused:paused.add("boban")
     if "chat" in codes:
         codes.add("fresh-chat")
     if "webbooster" in codes:
@@ -70,10 +72,10 @@ def inventory(db,account_id,check_live=False,chat_session=False):
         codes.add("fresh-chat")
     rows=[]
     for code,label in APPS.items():
-        state="linked" if code in codes else "not_linked"
+        state="paused" if code in paused else ("linked" if code in codes else "not_linked")
         if code=="ai-engine" or (code=="fresh-chat" and chat_session):
             state="active"
-        if check_live and code=="ema" and code in codes:
+        if check_live and code=="ema" and state=="linked":
             try:
                 resolve_ema(db,account_id)
                 state="active"

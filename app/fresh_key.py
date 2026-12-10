@@ -155,6 +155,20 @@ def _app_code(payload: dict | None = None) -> str:
 
 
 
+WORKER_CODES={"ema","karel","linda","boban","eda","viki"}
+
+def canonical_worker(code):
+    return "boban" if code=="webbooster" else code
+
+def worker_bindings(db, identity_id, code):
+    codes=["boban","webbooster"] if code=="boban" else [code]
+    return db.scalars(select(FreshKeyIdentityBinding).where(
+        FreshKeyIdentityBinding.identity_id==identity_id,
+        FreshKeyIdentityBinding.app_code.in_(codes))).all()
+
+def worker_paused(db,identity_id,code):
+    return any(getattr(b,"paused",False) for b in worker_bindings(db,identity_id,canonical_worker(code)))
+
 def _identity_for_app_request(db, body: dict | None = None) -> FreshKeyIdentity:
     """Resolve a global identity from the authenticated app + its local user id.
 
@@ -181,6 +195,8 @@ def _identity_for_app_request(db, body: dict | None = None) -> FreshKeyIdentity:
     identity = db.get(FreshKeyIdentity, binding.identity_id)
     if not identity or not identity.active:
         raise PermissionError("Fresh Key identita není aktivní.")
+    if binding.paused:
+        raise PermissionError("Tato aplikace je ve Fresh Key odpojena.")
     return identity
 
 def _verified_account(db, account: CustomerAccount) -> bool:
@@ -294,6 +310,7 @@ def sync_external_identity(db, app_code: str, external_user_id: str, email: str,
         FreshKeyIdentityBinding.external_user_id == external_user_id,
     ))
     if binding:
+        if binding.paused:raise PermissionError("Aplikace je ve Fresh Key odpojena.")
         identity = db.get(FreshKeyIdentity, binding.identity_id)
         if not identity:
             raise RuntimeError("Poškozená Fresh Key identity binding.")
@@ -503,7 +520,10 @@ def list_local_projects(db, identity_id: str, *, unlinked_only: bool = False) ->
         .order_by(FreshKeyLocalProject.external_project_name, FreshKeyLocalProject.app_code)
     ).all()
     out = []
+    paused_codes={canonical_worker(b.app_code) for b in db.scalars(select(FreshKeyIdentityBinding).where(
+        FreshKeyIdentityBinding.identity_id==identity_id,FreshKeyIdentityBinding.paused.is_(True))).all()}
     for local, access in rows:
+        if canonical_worker(local.app_code) in paused_codes:continue
         binding = _local_project_binding(db, local)
         if unlinked_only and binding:
             continue
@@ -535,6 +555,8 @@ def _require_local_access(db, identity_id: str, local_project_id: str) -> FreshK
     ).first()
     if not row:
         raise PermissionError("K vybranému lokálnímu projektu nemáš Fresh Key přístup.")
+    if worker_paused(db,identity_id,row[0].app_code):
+        raise PermissionError("Aplikace je ve Fresh Key odpojena.")
     return row[0]
 
 
@@ -1276,7 +1298,7 @@ def identity_apps(db, identity_id: str, project_id: str = "") -> list[dict]:
     result = []
     for b in bindings:
         code = str(b.app_code or "").strip().lower()
-        if not code or code == "ai-engine" or code in seen:
+        if not code or code == "ai-engine" or code in seen or getattr(b,"paused",False):
             continue
         seen.add(code)
         projects = [x for x in locals_all if str(x.get("app_code") or "").lower() == code]
@@ -1402,8 +1424,8 @@ def create_link_request(db, *, actor_identity_id: str, project_id: str, target_a
         FreshKeyIdentityBinding.identity_id == actor_identity_id,
         FreshKeyIdentityBinding.app_code == app_code,
     ))
-    if not app_binding:
-        raise ValueError(f"Pod tímto Fresh účtem zatím není propojen účet v aplikaci {APP_LABELS.get(app_code, app_code)}.")
+    if not app_binding or getattr(app_binding,"paused",False):
+        raise ValueError(f"Pod tímto Fresh účtem není aktivně propojen účet v aplikaci {APP_LABELS.get(app_code, app_code)}.")
     if db.scalar(select(FreshKeyProjectBinding).where(
         FreshKeyProjectBinding.project_id == project_id,
         FreshKeyProjectBinding.app_code == app_code,
@@ -2048,6 +2070,8 @@ def api_sso_exchange():
         existing = db.scalar(select(FreshKeyIdentityBinding).where(
             FreshKeyIdentityBinding.identity_id == identity.id, FreshKeyIdentityBinding.app_code == app_code
         ))
+        if existing and existing.paused:
+            return _api_error("Aplikaci znovu připoj přímo ve Fresh Key.",403)
         raw_binding = ""
         row.used_at = utcnow()
         if not existing:
@@ -2091,6 +2115,7 @@ def api_sso_bind():
             FreshKeyIdentityBinding.app_code == app_code, FreshKeyIdentityBinding.external_user_id == external_user_id
         ))
         if binding:
+            if binding.paused:return _api_error("Aplikaci znovu připoj přímo ve Fresh Key.",403)
             old_identity = db.get(FreshKeyIdentity, binding.identity_id)
             if old_identity and old_identity.email_verified and old_identity.id != identity.id:
                 return _api_error("Lokální účet je už propojen s jinou ověřenou Fresh Key identitou.", 409)
@@ -2138,6 +2163,7 @@ def register_fresh_key(app, api_guard, customer_guard):
         bp.route("/v1/fresh-key/project-share/notify", methods=["POST"], endpoint="api_project_share_notify")(api_guard(api_project_share_notify))
         bp.route("/v1/fresh-key/sso/exchange", methods=["POST"], endpoint="api_sso_exchange")(api_guard(api_sso_exchange))
         bp.route("/v1/fresh-key/sso/bind", methods=["POST"], endpoint="api_sso_bind")(api_guard(api_sso_bind))
+        bp.route("/v1/fresh-key/central-link", methods=["POST"], endpoint="api_central_link")(api_guard(api_central_link))
 
         # v0.7.1 public terminology: local projects are only inventoried and
         # then grouped into Fresh Key links. /projects/* remains an alias.
@@ -2170,6 +2196,7 @@ def register_fresh_key(app, api_guard, customer_guard):
         bp.route("/account/fresh-key", methods=["GET"], endpoint="account_fresh_key")(customer_guard(account_fresh_key))
         bp.route("/account/fresh-key/links", methods=["POST"], endpoint="account_link_create")(customer_guard(account_link_create))
         bp.route("/account/fresh-key/apps/ema/refresh", methods=["POST"], endpoint="account_ema_refresh")(customer_guard(account_ema_refresh))
+        bp.route("/account/fresh-key/apps/<app_code>/connection", methods=["POST"], endpoint="account_worker_connection")(customer_guard(account_worker_connection))
         bp.route("/account/fresh-key/links/<project_id>/attach", methods=["POST"], endpoint="account_link_attach")(customer_guard(account_link_attach))
         bp.route("/account/fresh-key/links/<project_id>/members", methods=["POST"], endpoint="account_link_member_add")(customer_guard(account_member_add))
         bp.route("/account/fresh-key/links/<project_id>/requests", methods=["POST"], endpoint="account_link_request_create")(customer_guard(account_link_request_create))
@@ -2610,6 +2637,67 @@ def refresh_ema_inventory(db, account, identity):
     return len(items)
 
 
+def account_worker_connection(app_code):
+    check_fk_csrf()
+    action=request.form.get("action")
+    if app_code not in WORKER_CODES or action not in ("connect","disconnect"):abort(400)
+    with SessionLocal() as db:
+        account,identity=_account_identity(db)
+        bindings=worker_bindings(db,identity.id,app_code)
+        if bindings:
+            for binding in bindings:binding.paused=action=="disconnect"
+            db.commit()
+            return redirect(_append_query("/account/fresh-key",{"notice":"worker_disconnected" if action=="disconnect" else "worker_connected"}),code=303)
+        if action!="connect":abort(409)
+        # A first connection must prove control of both existing accounts.
+        # Ema supports a transparent central-start flow; no local confirmation.
+        if app_code!="ema":
+            return redirect(_append_query("/account/fresh-key",{"error":"První centrální připojení této aplikace zatím není implementováno."}),code=303)
+        raw=secrets.token_urlsafe(42)
+        db.add(FreshKeySsoCode(code_hash=hashlib.sha256(raw.encode()).hexdigest(),
+            identity_id=identity.id,app_code="ema-central",expires_at=utcnow()+timedelta(minutes=5)))
+        db.commit()
+        return redirect(_append_query("https://hub.freshcrackers.cz/account/fresh-key/central",{"code":raw}),code=303)
+
+
+def api_central_link():
+    # Connector authenticates the application; its server attests an existing
+    # logged-in local user. Never accept email-only matching or raw browser IDs.
+    # The normal connector namespace is not proof of being the actual Ema
+    # installation: it can be chosen on first use. Require the registered
+    # installation's existing work secret too.
+    service=settings.fresh_key_ema_service_secret
+    supplied=request.headers.get("X-Fresh-Work-Service","")
+    if (_app_code()!="ema" or not getattr(g,"connector",None) or len(service)<32
+        or not secrets.compare_digest(service,supplied)):
+        return _api_error("Neověřená aplikace.",403)
+    body=request.get_json(silent=True) or {}
+    raw=str(body.get("code") or "")
+    uid=str(body.get("external_user_id") or "")
+    email=_norm_email(body.get("email"))
+    if not re.fullmatch(r"[A-Za-z0-9_-]{56}",raw) or not re.fullmatch(r"[1-9][0-9]{0,18}",uid):
+        return _api_error("Neplatný požadavek Fresh Key.",400)
+    with SessionLocal() as db:
+        row=db.scalar(select(FreshKeySsoCode).where(
+            FreshKeySsoCode.code_hash==hashlib.sha256(raw.encode()).hexdigest()).with_for_update())
+        if not row or row.app_code!="ema-central" or row.used_at is not None:
+            return _api_error("Připojovací kód je neplatný.",403)
+        exp=row.expires_at.replace(tzinfo=timezone.utc) if row.expires_at.tzinfo is None else row.expires_at
+        identity=db.scalar(select(FreshKeyIdentity).where(FreshKeyIdentity.id==row.identity_id).with_for_update())
+        if exp<utcnow() or not identity or not identity.active or not identity.email_verified or identity.email!=email:
+            return _api_error("Přihlášený účet Emy neodpovídá ověřenému Fresh účtu nebo kód vypršel.",403)
+        bindings=worker_bindings(db,identity.id,"ema")
+        if bindings:
+            return _api_error("Účet již existuje. Připojení spravuj přímo ve Fresh Key.",409)
+        other=db.scalar(select(FreshKeyIdentityBinding).where(
+            FreshKeyIdentityBinding.app_code=="ema",FreshKeyIdentityBinding.external_user_id==uid))
+        if other:return _api_error("Lokální účet je již propojen.",409)
+        db.add(FreshKeyIdentityBinding(identity_id=identity.id,app_code="ema",external_user_id=uid))
+        row.used_at=utcnow()
+        db.commit()
+        return jsonify(ok=True)
+
+
 def account_ema_refresh():
     check_fk_csrf()
     with SessionLocal() as db:
@@ -2680,8 +2768,8 @@ def attach_existing_published_project(db, *, identity_id, project_id, app_code, 
     binding = db.scalar(select(FreshKeyIdentityBinding).where(
         FreshKeyIdentityBinding.identity_id == identity_id,
         FreshKeyIdentityBinding.app_code == app_code))
-    if not binding:
-        raise PermissionError("Účet v cílové aplikaci ještě není ověřeně propojen.")
+    if not binding or getattr(binding,"paused",False):
+        raise PermissionError("Účet v cílové aplikaci není aktivně ověřeně propojen.")
     link = create_or_extend_link(db, identity_id=identity_id,
         local_project_ids=[local.id], target_link_id=project_id)
     # Previously requested confirmation is no longer necessary for this exact link.

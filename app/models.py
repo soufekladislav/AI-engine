@@ -333,6 +333,7 @@ class FreshKeyIdentityBinding(Base):
     identity_id: Mapped[str] = mapped_column(ForeignKey("fresh_key_identities.id", ondelete="CASCADE"), index=True)
     app_code: Mapped[str] = mapped_column(String(80), index=True)
     external_user_id: Mapped[str] = mapped_column(String(120), index=True)
+    paused: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
