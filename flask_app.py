@@ -279,11 +279,13 @@ def require_fresh_key_api_key(view):
         valid_app = bool(re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,79}", requested_app))
         g.connector = None
         g.fresh_key_app_code = ""
+        g.fresh_key_auth_kind = ""
         g.trusted_chat = bool(settings.fresh_chat_engine_key and secrets.compare_digest(key, settings.fresh_chat_engine_key))
         if g.trusted_chat or any(secrets.compare_digest(key, allowed) for allowed in settings.api_keys):
             if not valid_app:
                 return json_error("Fresh Key requires X-Fresh-App", 400)
             g.fresh_key_app_code = requested_app
+            g.fresh_key_auth_kind = "chat" if g.trusted_chat else "engine"
             return view(*args, **kwargs)
         with SessionLocal() as db:
             connector = find_connector(db, key)
@@ -309,6 +311,7 @@ def require_fresh_key_api_key(view):
                 app_code = requested_app
             g.connector = {"id": connector.id, "account_id": connector.account_id, "name": connector.name}
             g.fresh_key_app_code = app_code
+            g.fresh_key_auth_kind = "customer"
         return view(*args, **kwargs)
     return wrapped
 
@@ -629,7 +632,13 @@ def diagnostics_context(db, token=None, notice=None, error=False, mcp_key=None):
         token = None
     base=os.getenv('FRESH_PUBLIC_ORIGIN', 'https://aiengine.freshcrackers.cz').rstrip('/')
     mcp_share=current_share(db,slot='mcp')
-    return dict(share=share, token=token,mcp_share=mcp_share,mcp_url=base+'/diagnostics/mcp',
+    from app.internal_operations import inventory as ops_inventory
+    try:
+        coverage=ops_inventory(db)
+    except Exception:
+        db.rollback()
+        coverage=[]
+    return dict(coverage=coverage,share=share, token=token,mcp_share=mcp_share,mcp_url=base+'/diagnostics/mcp',
                 manifest_url=(base + '/diagnostics/manifest.json?key=' + token) if token else '',
                 mcp_key=mcp_key,notice=notice,error=error)
 
@@ -646,6 +655,17 @@ def diagnostics_page():
     with SessionLocal() as db:
         return render_template('diagnostics.html', **diagnostics_context(db))
 
+
+@app.get('/admin/diagnostics/download')
+@require_admin
+def diagnostics_admin_download():
+    with SessionLocal() as db:
+        data=live_manifest(db,section="summary",limit=20,include_test=False)
+    response=Response(json.dumps(data,ensure_ascii=False),mimetype="application/json")
+    response.headers["Content-Disposition"]='attachment; filename="fresh-diagnostics.json"'
+    response.headers["Cache-Control"]="private, no-store, max-age=0"
+    response.headers["X-Robots-Tag"]="noindex, nofollow, noarchive"
+    return response
 
 @app.post('/admin/diagnostics/generate')
 @require_admin
