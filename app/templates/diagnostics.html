@@ -5,7 +5,11 @@
 {% if notice and error %}<div class="notice warn">{{ notice }}</div>{% endif %}
 <section class="panel diag-simple">
   <h2>Kompletní manifest</h2>
-  <p>Aktuální provoz všech vlastních aplikací za posledních 24 hodin: úlohy, chyby, logy, připojení a technická konfigurace. Bez hesel a běžných soukromých konverzací.</p>
+  <p>Provoz vlastních aplikací za posledních 24 hodin: úlohy, chyby, logy, připojení a technická konfigurace. Bez hesel a soukromých konverzací. Jde o omezené provozní vzorky, nikoli celý obsah databází.</p>
+  <a class="button-link" href="/admin/diagnostics/download">Stáhnout manifest JSON</a>
+  <details><summary>Pokrytí aplikací a poslední sběr</summary>
+  {% for item in coverage %}<div class="copy-row"><strong>{{ item.name }}</strong><span>{{ item.state }} · DB {{ item.database_state or '—' }} · logy {{ item.log_state or '—' }} · {{ item.last_collected_at or 'dosud nesbíráno' }}</span></div>{% else %}<p>Stav sběru nelze načíst.</p>{% endfor %}
+  </details>
   {% if token %}
   <div class="copy-row" style="grid-template-columns:minmax(0,1fr) auto auto auto;align-items:center">
     <input id="manifest-url" aria-label="Odkaz na kompletní manifest" class="share-url mono" readonly value="{{ manifest_url }}">
