@@ -1,9 +1,9 @@
 {
   "version": "0.8.19",
   "archive": "fresh-ai-engine.zip",
-  "sha256": "e3d26ccdd10ad9017ecac337553d42c46e401658d866e273bdf4dbe82685314c",
+  "sha256": "8885b365eb1483740c2c0a072fff9156439fab0984c96abbc1d7fbf78f41fbfb",
   "kind": "source-overlay",
-  "source_commit": "f0af678a8aa195933697e6f34080034a0de1cb44",
+  "source_commit": "40601e2e9cac6426455f666755a1b6472c557089",
   "files": [
     "flask_app.py",
     "app/config.py",
@@ -37,6 +37,12 @@
     "docs-chat-billing-pilot.md",
     "docs-fresh-key-work-pilot.md",
     "docs-fresh-account-chat-migration.md",
-    ".env.example"
+    ".env.example",
+    "app/fresh_feedback.py",
+    "app/templates/fresh_feedback.html",
+    "app/templates/base.html",
+    "app/static/fresh-feedback.js",
+    "app/static/fresh-feedback.css",
+    "app/static/fresh-feedback-page.css"
   ]
 }
