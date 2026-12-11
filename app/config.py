@@ -39,6 +39,14 @@ class Settings(BaseSettings):
     fresh_chat_customer_billing_fresh_ids: str = ""  # optional pilot Fresh Account IDs, empty = all
     fresh_chat_reporting_secret: str = ""  # distinct Engine->Chat read-only directory secret
 
+    # Fresh News is opt-in only after contractual provider ZDR verification.
+    fresh_news_enabled: bool = False
+    fresh_news_zdr_confirmed: bool = False
+    fresh_news_route: str = ""
+    fresh_news_free_daily_requests: int = 0
+    fresh_news_parallel: int = 2
+    fresh_news_max_request_usd: float = 0.02
+
     store_payloads: bool = False
     log_preview_chars: int = 220
     job_timeout_seconds: int = 180

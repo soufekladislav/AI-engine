@@ -1251,6 +1251,26 @@ def approve_hosted_chat_work():
         return json_error(str(exc),exc.status)
 
 
+@app.post("/v1/internal/news/run")
+@require_api_key
+def internal_news_run():
+    if not getattr(g,"trusted_chat",False):
+        return json_error("Dedicated Chat service required",403)
+    if request.content_length is None or request.content_length>100000:
+        return json_error("Invalid News request size",413)
+    from app.news_ephemeral import run, NewsError
+    try:
+        with SessionLocal() as db:
+            response=jsonify(run(db,settings,request.get_json(silent=True)))
+            response.headers["Cache-Control"]="no-store"
+            return response
+    except (NewsError,chat_billing.ChatBillingError) as exc:
+        return json_error(str(exc),exc.status)
+    except Exception:
+        # Do not log request content or provider exception.
+        return json_error("News processing unavailable",503)
+
+
 @app.post("/v1/engine/run")
 @require_api_key
 def run_engine():
