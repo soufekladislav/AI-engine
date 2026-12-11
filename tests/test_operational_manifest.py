@@ -32,3 +32,20 @@ def test_stale_evidence_never_counts_as_verified():
     assert result["integrations"]["imap"]["state"]=="unverified"
     raw["generated_at"]=(now-timedelta(minutes=31)).isoformat()
     assert project_standard(raw,"ema",now)["state"]=="stale"
+
+
+def test_ema_standard_versions_and_feedback_are_allowlisted():
+    now=datetime.now(timezone.utc)
+    raw=fixture(now)
+    raw["capabilities"]["fresh_feedback"]="implemented"
+    raw["integrations"]["fresh_feedback"]={"state":"verified","checked_at":now.isoformat(),"secret":"SECRET"}
+    raw["standards"]={"fresh-form":"1.0.0","fresh-feedback":"1.1.0","SECRET":"1.0.0","fresh-chat-host":"SECRET"}
+    raw["source_commit"]="a"*40
+    raw["commit_source"]="operator_declared"
+    result=project_standard(raw,"ema",now)
+    assert result["standards"]=={"fresh-form":"1.0.0","fresh-feedback":"1.1.0"}
+    assert result["integrations"]["fresh_feedback"]["state"]=="verified"
+    assert result["source_commit"]=="a"*40
+    assert "SECRET" not in json.dumps(result)
+    raw["source_commit"]="SECRET"
+    assert project_standard(raw,"ema",now)["source_commit"] is None
