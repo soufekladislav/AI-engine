@@ -171,7 +171,7 @@ def customer_ledger_type(entry):
     return {'woocommerce_topup':'Dobití kreditů','topup':'Dobití kreditů',
             'reserve':'Rezervace kreditů','settlement':'Vyúčtování požadavku',
             'usage':'Čerpání kreditů','account_deletion':'Ukončení účtu',
-            'refund':'Vrácení kreditů'}.get(entry, 'Pohyb kreditů')
+            'refund':'Vrácení kreditů','promo_welcome':'Uvítací promo kredit','promo_manual':'Promo kredit'}.get(entry, 'Pohyb kreditů')
 
 
 @app.template_filter('customer_ledger_note')
@@ -1249,6 +1249,26 @@ def approve_hosted_chat_work():
             return jsonify(fresh_work.approve(db,"hosted:"+str(g.connector["id"]),actor,body.get("approval_token"),hosted_uid=uid,enabled_tools=fresh_work.dialogue_operations(ctx)))
     except fresh_work.WorkError as exc:
         return json_error(str(exc),exc.status)
+
+
+@app.post("/v1/internal/news/run")
+@require_api_key
+def internal_news_run():
+    if not getattr(g,"trusted_chat",False):
+        return json_error("Dedicated Chat service required",403)
+    if request.content_length is None or request.content_length>100000:
+        return json_error("Invalid News request size",413)
+    from app.news_ephemeral import run, NewsError
+    try:
+        with SessionLocal() as db:
+            response=jsonify(run(db,settings,request.get_json(silent=True)))
+            response.headers["Cache-Control"]="no-store"
+            return response
+    except (NewsError,chat_billing.ChatBillingError) as exc:
+        return json_error(str(exc),exc.status)
+    except Exception:
+        # Do not log request content or provider exception.
+        return json_error("News processing unavailable",503)
 
 
 @app.post("/v1/engine/run")
@@ -2547,7 +2567,10 @@ def internal_chat_account_bootstrap():
             if previous and previous.fresh_user_id=='local':
                 previous.fresh_user_id=external_id
             db.commit()
-            return jsonify(ok=True,account_id=account.id,identity_id=ident.id)
+            from app import promo_credits
+            aid,iid=account.id,ident.id
+            granted=promo_credits.welcome(db,settings,aid,external_id,body.get('chat_created_at'))
+            return jsonify(ok=True,account_id=aid,identity_id=iid,welcome_granted=granted)
         except FreshAccountLinkRequired:
             return json_error('Link the existing AI Engine account first',409)
         except (ValueError,PermissionError,RuntimeError,IntegrityError):
@@ -2600,6 +2623,29 @@ def internal_chat_work(action):
         except (chat_billing.ChatBillingError,fresh_work.WorkError) as exc:
             return json_error(str(exc),exc.status)
 
+
+@app.post('/v1/internal/chat/promo')
+@require_api_key
+def internal_chat_promo():
+    # Dedicated service key only. Chat independently enforces admin role and CSRF.
+    if not getattr(g,'trusted_chat',False):
+        return json_error('Dedicated Chat service key required',403)
+    body=request.get_json(silent=True)
+    if not isinstance(body,dict):return json_error('Invalid request',400)
+    from app import promo_credits
+    actor=body.get('actor')
+    if not isinstance(actor,str) or not re.fullmatch(r'chat-admin:[1-9][0-9]{0,18}',actor):
+        return json_error('Invalid administrator',400)
+    with SessionLocal() as db:
+        try:
+            account=chat_billing.resolve_account(db,body.get('chat_identity'))
+            aid=account.id
+            granted=promo_credits.manual(db,aid,body.get('request_id'),body.get('credits'),body.get('reason'),actor)
+            return jsonify(ok=True,granted=granted,credits=float(balance(db,aid)))
+        except chat_billing.ChatBillingError as exc:
+            return json_error(str(exc),exc.status)
+        except promo_credits.PromoError as exc:
+            return json_error(str(exc),400)
 
 @app.post('/v1/internal/chat/billing')
 @require_api_key

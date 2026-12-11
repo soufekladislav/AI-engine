@@ -30,6 +30,9 @@ class OpenAICompatibleProvider:
             "messages": messages,
         }
 
+        if self.name == "openai" and context.get("_fresh_news_private") is True:
+            body["store"] = False
+
         # Native structured output is materially more reliable than prompt-only
         # JSON instructions. Keep the public Engine contract provider-agnostic;
         # the adapter translates it to the provider-specific response format.
