@@ -8,7 +8,16 @@
   <p>Provoz vlastních aplikací za posledních 24 hodin: úlohy, chyby, logy, připojení a technická konfigurace. Bez hesel a soukromých konverzací. Jde o omezené provozní vzorky, nikoli celý obsah databází.</p>
   <a class="button-link" href="/admin/diagnostics/download">Stáhnout manifest JSON</a>
   <details><summary>Pokrytí aplikací a poslední sběr</summary>
-  {% for item in coverage %}<div class="copy-row"><strong>{{ item.name }}</strong><span>{{ item.state }} · DB {{ item.database_state or '—' }} · logy {{ item.log_state or '—' }} · {{ item.last_collected_at or 'dosud nesbíráno' }}</span></div>{% else %}<p>Stav sběru nelze načíst.</p>{% endfor %}
+  {% for item in coverage %}<div class="copy-row"><strong>{{ item.name }}</strong><span>{{ item.state }} · DB {{ item.database_state or '—' }} · logy {{ item.log_state or '—' }} · {{ item.last_collected_at or 'dosud nesbíráno' }}</span></div>
+  {% set m=item.functional_manifest or {} %}
+  <details><summary>Funkční manifest: {{ m.state or 'not_collected' }}{% if m.version %} · {{ m.version }}{% endif %}</summary>
+    <p>Kontrola: {{ m.generated_at or '—' }} · DB {{ m.database or '—' }} · schéma {{ m.database_schema or '—' }}</p>
+    {% if m.source_commit %}<p>Zdrojová revize: <code>{{ m.source_commit }}</code> ({{ m.commit_source }})</p>{% endif %}
+    {% for k,v in (m.standards or {}).items() %}<div class="copy-row"><span>{{ k }}</span><span>{{ v }} · deklarovaná implementace</span></div>{% endfor %}
+    {% for k,v in (m.integrations or {}).items() %}<div class="copy-row"><span>{{ k }}</span><span>{{ v.state }} · {{ v.checked_at or 'bez důkazu' }}</span></div>{% endfor %}
+    {% if m.findings %}<p>Zjištění: {{ m.findings|join(', ') }}</p>{% endif %}
+  </details>
+  {% else %}<p>Stav sběru nelze načíst.</p>{% endfor %}
   </details>
   {% if token %}
   <div class="copy-row" style="grid-template-columns:minmax(0,1fr) auto auto auto;align-items:center">
