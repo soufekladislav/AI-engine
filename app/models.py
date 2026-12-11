@@ -566,3 +566,15 @@ class InternalOperationsSnapshot(Base):
     app_code: Mapped[str] = mapped_column(String(80),primary_key=True)
     collected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),default=utcnow,nullable=False)
     payload_json: Mapped[str] = mapped_column(Text().with_variant(LONGTEXT(),'mysql'),nullable=False,default="{}")
+
+
+class PromoCreditGrant(Base):
+    # Deliberately no FK: retain a minimal idempotency marker after deletion.
+    __tablename__ = "promo_credit_grants"
+    grant_key: Mapped[str] = mapped_column(String(100), primary_key=True)
+    account_id: Mapped[str] = mapped_column(String(36), index=True)
+    credits: Mapped[int] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String(20))
+    reason: Mapped[str] = mapped_column(String(120), default="")
+    actor: Mapped[str] = mapped_column(String(120), default="system")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

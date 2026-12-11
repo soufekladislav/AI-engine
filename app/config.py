@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     admin_password: str = "change-me"
     fresh_engine_api_keys: str = "dev-key-change-me"
     fresh_chat_engine_key: str = ""  # dedicated Chat->Engine key; do not reuse other app keys
+    fresh_chat_welcome_enabled: bool = False
+    fresh_chat_welcome_start_at: str = ""  # explicit UTC launch instant; no backfill
     fresh_chat_customer_billing: bool = False  # enable only after account linkage and acceptance
     fresh_chat_customer_billing_fresh_ids: str = ""  # optional pilot Fresh Account IDs, empty = all
     fresh_chat_reporting_secret: str = ""  # distinct Engine->Chat read-only directory secret
