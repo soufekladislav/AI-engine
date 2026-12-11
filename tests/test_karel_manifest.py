@@ -34,3 +34,14 @@ def test_feedback_contains_only_aggregate_status():
     assert row["apps"][0]["error_count_sample"]==3
     assert "SECRET" not in json.dumps(row)
     assert "project_id" not in json.dumps(row)
+
+def test_chat_activation_failure_survives_projection():
+    now=datetime.now(timezone.utc)
+    for code in ("session_schema_missing","session_database_unavailable","engine_key_rejected","engine_unavailable","host_auth","origin_mismatch","callback_denied","callback_unavailable","billing_changed","context_size","context_invalid","session_prepare","identity_failed"):
+        raw=fixture(now)
+        raw["integrations"]["chat"]={"state":"failed","checked_at":now.isoformat(),"error_code":code,"detail":"SECRET"}
+        result=project_manifest(raw,now)
+        assert result["integrations"]["chat"]["error_code"]==code
+        assert "SECRET" not in json.dumps(result)
+    raw["integrations"]["chat"]["error_code"]="SECRET"
+    assert project_manifest(raw,now)["integrations"]["chat"]["error_code"] is None
