@@ -13,7 +13,7 @@ from .karel_manifest import timestamp,read_karel_manifest
 COMMON=frozenset("chat chat_context work_api fresh_key database authentication user_management project_management task_management library search notifications file_management api reporting import export pwa diagnostics scheduling background_jobs".split())
 APP_FEATURES={
     "ai-engine": "model_routing billing connectors jobs media web_search diagnostics",
-    "ema": "email imap smtp contacts calendar tasks projects fresh_chat work_api",
+    "ema": "email imap smtp contacts calendar tasks projects fresh_chat work_api fresh_feedback",
     "linda": "social_media content_generation publishing brand_kit scheduler fresh_chat",
     "boban": "seo web_audit analytics search_console merchant_feed fresh_core fresh_chat",
     "eda": "finance accounting sync agent_jobs fresh_chat",
@@ -21,7 +21,7 @@ APP_FEATURES={
     "viki": "catalog products variants stock prices supplier_import woocommerce marketplace fresh_chat",
     "fresh-chat": "chat local_history server_history pwa install_banner pwa_update_check server_request_deduplication embed_protocol account_drawer account_page_context cross_app_tools registration personality explicit_cross_thread_memory share_app_links personality_per_message engine_selects_model personalized_pwa_icon native_homescreen_widget credits streaming cancel_generation",
 }
-INTEGRATIONS=frozenset("chat engine fresh_key github_read github_write fresh_core database imap smtp google microsoft facebook instagram linkedin woocommerce stripe search_console analytics merchant api".split())
+INTEGRATIONS=frozenset("chat engine fresh_key github_read github_write fresh_core database imap smtp google microsoft facebook instagram linkedin woocommerce stripe search_console analytics merchant api fresh_feedback".split())
 FINDINGS=frozenset("database_unavailable schema_incomplete integration_unverified integration_failed queue_blocked job_failed sync_failed log_errors source_unavailable data_incomplete health_failed".split())
 FEATURE_STATES=frozenset(("implemented","partial","planned","retired"))
 EVIDENCE_STATES=frozenset(("verified","failed","partial","paired","unverified","not_configured"))
@@ -56,7 +56,15 @@ def project_standard(raw,app,now):
     # Producer declares coverage; missing/unknown keys never prove all features.
     full=bool(features and integrations and version(raw.get("version")) and len(features)==len(caps) and len(integrations)==len(integr))
     state="partial" if not full else "attention" if codes or db!="verified" or schema!="verified" or any(v["state"]!="verified" for v in integrations.values()) else "reported"
+    standards=raw.get("standards")
+    allowed_standards={"fresh-operational-manifest","fresh-form","fresh-feedback","fresh-typography","fresh-search-filter","fresh-chat-host"}
+    standards={k:version(v) for k,v in standards.items() if k in allowed_standards and version(v)} if isinstance(standards,dict) else {}
+    commit=raw.get("source_commit")
+    commit=commit if isinstance(commit,str) and re.fullmatch(r"[a-f0-9]{40,64}",commit) else None
+    commit_source=raw.get("commit_source")
+    commit_source=commit_source if commit_source in ("git_checkout","operator_declared","unknown") else "unknown"
     return {"state":state,"generated_at":stamp.isoformat(),"version":version(raw.get("version")),
+        "standards":standards,"source_commit":commit,"commit_source":commit_source,
         "capabilities":features,"integrations":integrations,"findings":codes,"database":db,"database_schema":schema,
         "source":"private_app_operational_manifest","coverage":"app-reported inventory and check evidence; not independent end-to-end testing"}
 
