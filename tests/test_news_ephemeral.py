@@ -22,7 +22,7 @@ def test_no_content_in_job(monkeypatch):
     from app.news_ephemeral import OpenAICompatibleProvider
     from sqlalchemy import select
     s=api.settings
-    for k,v in dict(fresh_chat_engine_key="news-test-only-key",fresh_news_enabled=True,fresh_news_zdr_confirmed=True,fresh_news_route="news-test-route",fresh_news_free_daily_requests=1000,fresh_news_max_request_usd=.1,openai_api_key="test",openai_base_url="https://api.openai.com/v1").items():monkeypatch.setattr(s,k,v)
+    for k,v in dict(fresh_chat_engine_key="news-test-only-key",fresh_news_enabled=False,fresh_news_headlines_enabled=True,fresh_news_zdr_confirmed=True,fresh_news_route="news-test-route",fresh_news_free_daily_requests=1000,fresh_news_max_request_usd=.1,openai_api_key="test",openai_base_url="https://api.openai.com/v1").items():monkeypatch.setattr(s,k,v)
     with api.SessionLocal() as db:
         db.add(ModelRoute(code="news-test-route",provider="openai",model_name="test",input_usd_per_million=.1,output_usd_per_million=.1));db.commit()
     monkeypatch.setattr(OpenAICompatibleProvider,"generate",lambda *a:ProviderResult(text='["private-output"]',input_tokens=20,output_tokens=10,raw={}))
@@ -83,3 +83,13 @@ def test_free_limit_and_disabled_provider_never_call(monkeypatch):
     for k,v in dict(fresh_chat_engine_key="news-disabled-key",fresh_news_enabled=True,fresh_news_zdr_confirmed=False).items():monkeypatch.setattr(api.settings,k,v)
     client=api.app.test_client()
     assert client.post("/v1/internal/news/run",json={},headers={"Authorization":"Bearer news-disabled-key"}).status_code==503
+
+
+def test_headlines_only_gate():
+    from app.news_ephemeral import operation_enabled
+    cfg=SimpleNamespace(fresh_news_enabled=False,fresh_news_headlines_enabled=True,fresh_news_zdr_confirmed=True)
+    assert operation_enabled(cfg,{"kind":"headlines"})
+    for kind in ("article","question","preferences"):
+        assert not operation_enabled(cfg,{"kind":kind})
+    cfg.fresh_news_zdr_confirmed=False
+    assert not operation_enabled(cfg,{"kind":"headlines"})

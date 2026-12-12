@@ -1,2 +1,5 @@
 # Fresh News – transient processing
 Dedicated trusted Chat key, synchronous only. No raw payload in ORM Job, no generic route fallback, no content-derived hash. Job/attempt and billing metadata only. Free headlines and preference proposals limited by daily request count and conservative per-request ceiling. Article and question use existing customer reserve/settle, require billing enabled for identity. Set FRESH_NEWS_ENABLED and FRESH_NEWS_ZDR_CONFIRMED only once operator confirms provider contractual retention, selected route and production logging configuration; these flags do not themselves guarantee external provider retention. Standard Chat billing unchanged. Test actual credits and failed/crash paths before enabling.
+
+## 0.8.22 – headlines-only pilot
+FRESH_NEWS_HEADLINES_ENABLED=true permits only headlines even if FRESH_NEWS_ENABLED=false. Keep other News operations off for the first pilot. The dedicated key, approved route, free daily quota, cost ceiling and ZDR attestation still apply. No changes to paid billing, provider, or ledger. Do not mark ZDR confirmed before verifying the specific API project and route.
