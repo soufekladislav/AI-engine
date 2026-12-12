@@ -43,6 +43,7 @@ class Settings(BaseSettings):
 
     # Fresh News is opt-in only after contractual provider ZDR verification.
     fresh_news_enabled: bool = False
+    fresh_news_headlines_enabled: bool = False  # independent free feed translation
     fresh_news_zdr_confirmed: bool = False
     fresh_news_route: str = ""
     fresh_news_free_daily_requests: int = 0

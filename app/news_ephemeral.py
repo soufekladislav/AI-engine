@@ -83,9 +83,16 @@ def validated_output(kind,output,body):
         return {"categories":list(dict.fromkeys(obj["categories"])),"regions":obj["regions"][:500],"foreign":obj["foreign"]}
     return output
 
+def operation_enabled(settings, body):
+    kind=body.get("kind") if isinstance(body,dict) else None
+    return bool(settings.fresh_news_enabled or (
+        kind=="headlines" and getattr(settings,"fresh_news_headlines_enabled",False)
+    )) and bool(getattr(settings,"fresh_news_zdr_confirmed",False))
+
+
 def run(db,settings,body):
     # Explicit operator attestation, not a claim that the provider is ZDR by default.
-    if not settings.fresh_news_enabled or not settings.fresh_news_zdr_confirmed:
+    if not operation_enabled(settings,body):
         raise NewsError(503,"Private News processing disabled")
     if settings.openai_base_url.rstrip("/")!="https://api.openai.com/v1" or not settings.openai_api_key:
         raise NewsError(503,"Approved provider unavailable")
