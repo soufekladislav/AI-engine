@@ -1,0 +1,3 @@
+# Beta.6 – inventura a první funkční výběr
+
+Nasazení Engine před WP. Nová inventura je bez kreditů, po 100 přílohách v cron ticku; hlavní lokální soubory, bez čtení pixelů, bez náhledů. Přehled v Engine je poslední nahlášený souhrn zdroje. Rozdíl vůči cíli není předpověď měřené úspory. Předvyplněno nejvýše 50 kandidátů, výběr upravitelný, test prvního obrázku je zpoplatněný náhled bez změny originálu. Po testu lze spustit ruční konverzi jednoho obrázku a po ověření dávku. Expirovaná úloha bez rozpracované migrace již neblokuje novou. Po dokončení dávky obnov inventuru. Není to automatická optimalizace celé knihovny ani produkční rollout. Ověřit WP cron, systémový cron workeru, výměnu, manifest, kvalitu a zátěž EXON. Zůstává beta.

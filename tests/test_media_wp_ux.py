@@ -59,3 +59,13 @@ class WordPressUX(unittest.TestCase):
         self.assertIn('value="download_preview"',ready)
         self.assertNotIn('value="apply"',ready)
         self.assertNotIn('value="prepare"',ready)
+
+        expired=render({"fmo_remote_connection":{"state":"active"},"fmo_remote_job":{"state":"expired","attachment_id":8216,"bytes":3097717,"result":{"after_bytes":3068618}}})
+        self.assertIn('value="prepare"',expired)
+        self.assertIn('value="test_first"',expired)
+        self.assertIn('value="inventory"',expired)
+        recovering=render({"fmo_remote_connection":{"state":"active"},"fmo_remote_job":{"state":"failed","attachment_id":1,"migration":{"phase":"prepared"}}})
+        self.assertNotIn('value="prepare"',recovering)
+        inventory=render({"fmo_remote_connection":{"state":"active"},"fmo_remote_inventory":{"total":120,"scanned":100,"local":90,"eligible":80,"marked":10,"bytes":2000000,"potential_bytes":1000000,"candidates":[11,12],"running":True}})
+        self.assertIn('value="11,12"',inventory)
+        self.assertIn('Analýza probíhá',inventory)

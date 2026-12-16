@@ -15,7 +15,18 @@
     <section><small>Skutečná úspora</small><strong>{{ '%.2f'|format((completed[1]-completed[2])/1048576) }} MiB</strong></section>
     <section><small>Čekající kapacita</small><strong>{{ '%.2f'|format(remaining[1]/1048576) }} MiB</strong></section>
   </div>
+  <p>Potvrzené úlohy: {{ completed[0] }} · Čekající a rozpracované: {{ remaining[0] }} · Neúspěšné / expirované: {{ counts.get("failed",0)+counts.get("expired",0) }}</p>
   <p class="customer-help">1 kredit za každý platně přijatý obrázek do fronty, bez ohledu na výsledek. Opakování stejné úlohy se neúčtuje. Úspora zahrnuje jen potvrzené náhrady, nikoli náhledy. Staré pilotní úlohy se neúčtují zpětně.</p>
+</section>
+<section class="panel">
+  <h2>Knihovny připojených webů</h2>
+  <div class="customer-table-wrap"><table><thead><tr><th>Zdroj</th><th>Analýza</th><th>Přílohy</th><th>Hlavní soubory</th><th>Kandidáti</th><th>Kapacita</th><th>Rozdíl vůči cíli</th></tr></thead><tbody>
+  {% for s in sources if s.state == 'active' and (not selected or s.id == selected) %}
+    {% set i = inventory.get(s.id) %}
+    <tr><td>{{ s.name }}</td>{% if i %}<td>{{ 'Dokončena' if i.complete else 'Probíhá' }} ({{ i.scanned }}/{{ i.total }})</td><td>{{ i.total }}</td><td>{{ i.local }}</td><td>{{ i.eligible }}</td><td>{{ '%.2f'|format(i.bytes/1048576) }} MiB</td><td>{{ '%.2f'|format(i.potential_bytes/1048576) }} MiB</td>{% else %}<td colspan="6">Čeká na první analýzu z pluginu</td>{% endif %}</tr>
+  {% else %}<tr><td colspan="7">Žádný aktivní zdroj.</td></tr>{% endfor %}
+  </tbody></table></div>
+  <p class="customer-help">Souhrn poslední inventury hlavních souborů. Nezahrnuje náhledy; rozdíl vůči cílové velikosti není garantovaná úspora. Neznámá kapacita není nula.</p>
 </section>
 <section class="panel">
   <h2>Připojené zdroje</h2>

@@ -80,6 +80,22 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(self.client.post("/v1/media/jobs", headers=headers, json=payload).json["id"], res.json["id"])
         return "/v1/media/jobs/" + res.json["id"], data
 
+    def test_inventory_is_free_and_scoped(self):
+        from app.models import RuntimeSetting
+        pair, auth = self.pair()
+        other, _ = self.pair(1)
+        payload = dict(total=120, scanned=100, local=90, bytes=2000000,
+                       eligible=80, candidate_bytes=1800000, marked=10,
+                       potential_bytes=1000000, target=256000, complete=False)
+        self.assertEqual(self.client.post("/v1/media/inventory", json=payload).status_code, 401)
+        self.assertEqual(self.client.post("/v1/media/inventory", headers=auth, json=dict(payload, local=101)).status_code, 400)
+        self.assertEqual(self.client.post("/v1/media/inventory", headers=auth, json=payload).status_code, 200)
+        with self.sessions() as db:
+            self.assertIsNotNone(db.get(RuntimeSetting, "fresh_media_inventory:"+pair["id"]))
+            self.assertIsNone(db.get(RuntimeSetting, "fresh_media_inventory:"+other["id"]))
+            self.assertEqual(balance(db, self.accounts[0]), 100)
+            self.assertEqual(db.query(CreditLedger).filter_by(entry_type="media_optimization").count(), 0)
+
     def test_debit_once_on_accept_and_no_charge_on_reject(self):
         _, auth = self.pair()
         url, data = self.submit(auth)
