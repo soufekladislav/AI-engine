@@ -47,7 +47,8 @@ def register_media(app, customer_required):
         return dict(id=job.id, state=job.state, reason=job.reason, deadline=job.deadline,
                     before_bytes=job.before_bytes, after_bytes=job.after_bytes,
                     mime=job.mime, width=job.width, height=job.height, sha256=job.output_sha,
-                    preview_only=bool(json.loads(job.policy).get("preview_only", False)))
+                    preview_only=bool(json.loads(job.policy).get("preview_only", False)),
+                    preserve_geometry=bool(json.loads(job.policy).get("preserve_geometry", False)))
 
     @app.before_request
     def media_enabled():
@@ -138,9 +139,7 @@ def register_media(app, customer_required):
                 abort(400)
             if mode == "preview" and source.kind != "wordpress":
                 abort(400)
-            # Real WP conversion remains gated until its URL/rollback pilot is verified.
-            if mode == "convert" and source.kind == "wordpress":
-                abort(409)
+            # Explicit new-client conversion mode; older WP clients still preserve geometry.
             existing = db.scalar(select(q.MediaJob).where(q.MediaJob.source_id == source.id, q.MediaJob.client_key == key))
             if existing:
                 if (existing.input_sha, existing.before_bytes, existing.input_mime) != (sha, size, mime):
@@ -164,7 +163,7 @@ def register_media(app, customer_required):
                     local = {"max_width": preview["width"], "format": preview["format"],
                              "alpha_format": "auto", "png_format": "inherit"}
                 policy = cfg.resolve(db, account_id, local,
-                    preserve_geometry=(source.kind == "wordpress" and preview is None and mode != "preview") or mode == "same",
+                    preserve_geometry=(source.kind == "wordpress" and preview is None and mode not in ("preview", "convert")) or mode == "same",
                     preview_only=preview is not None or mode == "preview", signature=signature)
             except (MediaError, ValueError, TypeError):
                 abort(400)
@@ -237,6 +236,19 @@ def register_media(app, customer_required):
                 if job.deadline <= q.now():
                     abort(409)
                 q.state(job, "acked", job.reason)
+                db.commit()
+            q.remove_files(job.id)
+            return jsonify(snapshot(job))
+
+    @app.post("/v1/media/jobs/<job_id>/cancel")
+    def media_cancel(job_id):
+        # Cancellation is not a credit refund. Never cancel an active encoder.
+        with q.lock("state.lock"), SessionLocal() as db:
+            job = own_job(db, token_source(db), job_id)
+            if job.state in ("processing", "acked"):
+                abort(409)
+            if job.state in q.ACTIVE:
+                q.state(job, "cancelled", "cancelled by source")
                 db.commit()
             q.remove_files(job.id)
             return jsonify(snapshot(job))

@@ -1,6 +1,7 @@
 <?php
 namespace Fresh_Media_Optimalizer;
 if (!defined('ABSPATH')) exit;
+require_once __DIR__.'/class-fmo-migration.php';
 
 /** Remote-only, single-attachment pilot. No image editor is called locally. */
 class Remote {
@@ -13,6 +14,7 @@ class Remote {
 
     public static function boot() {
         add_action('admin_menu', [__CLASS__, 'menu']);
+        add_action('template_redirect',[Migration::class,'redirect'],0);
         add_action('admin_post_fmo_remote', [__CLASS__, 'action']);
         add_action('init', [__CLASS__, 'migrate'], 5);
         add_action(self::CRON, [__CLASS__, 'tick']);
@@ -55,7 +57,8 @@ class Remote {
         $r = wp_safe_remote_request(self::API.$path, $args);
         if (is_wp_error($r)) throw new \RuntimeException('AI Engine není dostupný.');
         $status = wp_remote_retrieve_response_code($r);
-        if ($status < 200 || $status >= 300) throw new \RuntimeException('AI Engine HTTP '.intval($status));
+        if ($status === 402) throw new \RuntimeException('Nedostatek kreditů v AI Engine.',402);
+        if ($status < 200 || $status >= 300) throw new \RuntimeException('AI Engine HTTP '.intval($status),intval($status));
         if ($file) return [];
         $out = json_decode(wp_remote_retrieve_body($r), true);
         if (!is_array($out)) throw new \RuntimeException('Neplatná odpověď AI Engine.');
@@ -98,7 +101,10 @@ class Remote {
         return $c;
     }
 
-    private static function save_job($job) { update_option(self::JOB, $job, false); }
+    private static function save_job($job) {
+        update_option(self::JOB,$job,false);
+        if (get_option(self::JOB,[])!==$job) throw new \RuntimeException('Nelze bezpečně uložit stav úlohy.');
+    }
 
     private static function is_id($id) {
         return is_string($id) && preg_match('/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/D', $id);
@@ -151,6 +157,19 @@ class Remote {
                     self::advance();
                 } elseif ($action === 'apply') {
                     self::apply();
+                } elseif ($action === 'cancel') {
+                    $j=get_option(self::JOB,[]);
+                    if (!empty($j['migration'])) throw new \RuntimeException('Nejdřív obnov či dokonči výměnu tlačítkem Aktualizovat stav.');
+                    if (!empty($j['id'])) {
+                        $c=self::connection();
+                        $s=self::request('POST','/jobs/'.$j['id'].'/cancel',$c['token'],[]);
+                        $j['state']=$s['state'];
+                        self::save_job($j);
+                    } else {
+                        // A request may have been accepted even if its response was lost.
+                        // Do not discard its idempotency key before status is known.
+                        throw new \RuntimeException('Nejdřív ověř přijetí úlohy.');
+                    }
                 } elseif ($action === 'clear') {
                     $j = get_option(self::JOB, []);
                     if (!empty($j['preview']) && ($j['state'] ?? '') === 'ready') {
@@ -190,11 +209,23 @@ class Remote {
             wp_clear_scheduled_hook(self::CRON); return;
         }
         $c = self::connection();
+        if (!empty($j['migration'])) {
+            if (Migration::recover($j,[__CLASS__,'save_job'])) {
+                self::ack($j,$c);
+                return;
+            }
+        }
         if (empty($j['id'])) {
             $payload = ['key'=>$j['key'],'sha256'=>$j['sha256'],'bytes'=>$j['bytes'],'mime'=>$j['mime']];
             if (!empty($j['preview'])) $payload['preview'] = $j['preview'];
+            if (!empty($j['mode'])) {
+                $payload['mode']=$j['mode'];
+                $payload['overrides']=$j['overrides'] ?: (object)[];
+            }
             $s = self::request('POST','/jobs',$c['token'],$payload);
-            if (!empty($j['preview']) && empty($s['preview_only']))
+            if (($j['mode'] ?? '')==='convert' && (!array_key_exists('preserve_geometry',$s) || $s['preserve_geometry'] || !empty($s['preview_only'])))
+                throw new \RuntimeException('Aktualizuj nejdřív AI Engine; konverze není podporována.');
+            if ((!empty($j['preview']) || ($j['mode'] ?? '')==='preview') && empty($s['preview_only']))
                 throw new \RuntimeException('Nejdřív aktualizuj AI Engine: režim konverze není podporovaný.');
             if (!self::is_id($s['id'] ?? '')) throw new \RuntimeException('Neplatné ID úlohy.');
             $j['id'] = $s['id'];
@@ -215,7 +246,7 @@ class Remote {
                 throw new \RuntimeException('Vstup se změnil při čtení.');
             $s = self::request('POST',$url.'/upload',$c['token'],$data,true);
             $j['state'] = $s['state']; $j['result'] = $s; self::save_job($j);
-        } elseif ($j['state'] === 'ready' && empty($j['preview'])) {
+        } elseif ($j['state'] === 'ready' && empty($j['preview']) && ($j['mode'] ?? '')!=='preview') {
             // Recover from crash or failed acknowledgement after an atomic replacement.
             $a = self::asset($j['attachment_id']);
             if (!empty($s['sha256']) && $a['sha256'] === $s['sha256']) {
@@ -229,6 +260,8 @@ class Remote {
 
     private static function ack($j, $c) {
         $s = self::request('POST','/jobs/'.$j['id'].'/ack',$c['token'],['sha256'=>$j['result']['sha256']]);
+        update_post_meta($j['attachment_id'],'_fmo_optimized_sha',$j['result']['sha256']);
+        unset($j['migration']);
         $j['state']=$s['state']; $j['result']=$s;
         self::save_job($j);
         if ($j['state'] === 'acked') wp_clear_scheduled_hook(self::CRON);
@@ -237,15 +270,16 @@ class Remote {
     private static function apply() {
         self::advance();
         $j = get_option(self::JOB, []);
-        if (!empty($j['preview']) || !empty($j['result']['preview_only']))
+        if (!empty($j['preview']) || ($j['mode'] ?? '')==='preview' || !empty($j['result']['preview_only']))
             throw new \RuntimeException('Náhled konverze nesmí přepsat původní přílohu.');
         if (($j['state'] ?? '') === 'acked') return;
         if (($j['state'] ?? '') !== 'ready') throw new \RuntimeException('Výsledek není připraven.');
         $c = self::connection();
         $a = self::asset($j['attachment_id']);
         $s = $j['result'];
-        if ($a['sha256'] !== $j['sha256'] || $a['mime'] !== $s['mime'] ||
-            $a['width'] !== (int)$s['width'] || $a['height'] !== (int)$s['height'] ||
+        $convert = ($j['mode'] ?? '')==='convert';
+        if ($a['sha256'] !== $j['sha256'] || (!$convert && ($a['mime'] !== $s['mime'] ||
+            $a['width'] !== (int)$s['width'] || $a['height'] !== (int)$s['height'])) ||
             empty($s['sha256']) || !preg_match('/^[a-f0-9]{64}$/D',$s['sha256']) ||
             (int)$s['after_bytes'] >= $a['bytes'] || (int)$s['after_bytes'] <= 0)
             throw new \RuntimeException('Výsledek neodpovídá původnímu souboru.');
@@ -260,11 +294,16 @@ class Remote {
             self::request('GET','/jobs/'.$j['id'].'/result',$c['token'],null,false,$tmp);
             $info = getimagesize($tmp);
             clearstatcache(true,$tmp);
-            if (!$info || $info['mime'] !== $a['mime'] || $info[0] !== $a['width'] || $info[1] !== $a['height'] ||
+            if (!$info || $info['mime'] !== $s['mime'] || $info[0] !== (int)$s['width'] || $info[1] !== (int)$s['height'] ||
                 filesize($tmp) !== (int)$s['after_bytes'] || hash_file('sha256',$tmp) !== $s['sha256'])
                 throw new \RuntimeException('Kontrola staženého souboru selhala.');
             if (self::asset($j['attachment_id'])['sha256'] !== $j['sha256'])
                 throw new \RuntimeException('Původní obrázek byl mezitím změněn.');
+            if ($convert) {
+                Migration::apply($j,$a,$tmp,[__CLASS__,'save_job']);
+                self::ack($j,$c);
+                return;
+            }
             $mode = fileperms($a['path']);
             if ($mode === false || !chmod($tmp,$mode & 0777) || !rename($tmp,$a['path']))
                 throw new \RuntimeException('Atomická výměna souboru selhala.');
@@ -282,7 +321,7 @@ class Remote {
         self::advance();
         $j = get_option(self::JOB, []);
         $s = $j['result'] ?? [];
-        if (empty($j['preview']) || empty($s['preview_only']) || ($j['state'] ?? '') !== 'ready')
+        if ((empty($j['preview']) && ($j['mode'] ?? '')!=='preview') || empty($s['preview_only']) || ($j['state'] ?? '') !== 'ready')
             throw new \RuntimeException('Náhled konverze není připraven.');
         $extensions = ['image/jpeg'=>'jpg','image/png'=>'png','image/webp'=>'webp','image/gif'=>'gif'];
         $ext = $extensions[$s['mime'] ?? ''] ?? '';
