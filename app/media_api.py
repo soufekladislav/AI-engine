@@ -230,11 +230,12 @@ def register_media(app, customer_required):
             job = own_job(db, token_source(db), job_id)
             if json.loads(job.policy).get("preview_only"):
                 abort(409)
-            if job.state not in ("ready", "acked") or data.get("sha256") != job.output_sha:
+            if job.state not in ("ready", "acked", "expired") or not job.output_sha or data.get("sha256") != job.output_sha:
                 abort(409)
-            if job.state == "ready":
-                if job.deadline <= q.now():
-                    abort(409)
+            if job.state in ("ready", "expired"):
+                # The client may have committed the verified output before losing
+                # the acknowledgement response. The result cannot be downloaded
+                # after expiry, but its SHA and charge remain available.
                 q.state(job, "acked", job.reason)
                 db.commit()
             q.remove_files(job.id)

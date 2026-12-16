@@ -81,7 +81,16 @@ def optimize(data: bytes, policy: Policy = Policy()) -> Result:
                 if policy.preserve_geometry and orientation != 1:
                     return Result(data, original.mime, width, height, False, "orientation preserved")
                 image = ImageOps.exif_transpose(source)
-                alpha = "A" in image.getbands() or "transparency" in image.info
+                # RGBA is often an entirely opaque AI-generated PNG. Inspect the
+                # alpha channel rather than treating the channel's existence as transparency.
+                alpha = False
+                if "A" in image.getbands() or "transparency" in image.info:
+                    rgba = image.convert("RGBA")
+                    alpha = rgba.getchannel("A").getextrema()[0] < 255
+                    if alpha:
+                        image = rgba
+                    else:
+                        image = rgba.convert("RGB")
                 if policy.preserve_geometry:
                     output_format = fmt
                 elif policy.format == "original":

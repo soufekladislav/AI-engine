@@ -76,7 +76,7 @@ final class Migration {
 
     private static function restore($id,$m) {
         // Refuse to overwrite any file modified by a third party during migration.
-        if (!self::same_file($m['backup'],$m['old_sha']))
+        if (!self::same_file($m['backup'],$m['old_sha']) && !self::same_file($m['old'],$m['old_sha']))
             throw new \RuntimeException('Chybí ověřená záloha. Obnova vyžaduje zásah správce.');
         if (file_exists($m['old']) && !self::same_file($m['old'],$m['old_sha'])
             && !($m['old']===$m['new'] && self::same_file($m['old'],$m['new_sha'])))
@@ -111,7 +111,7 @@ final class Migration {
             if (!self::same_file($m['new'],$m['new_sha']) || !unlink($m['new']))
                 throw new \RuntimeException('Výstup nelze bezpečně odstranit. Záloha zachována.');
         }
-        if (!unlink($m['backup'])) throw new \RuntimeException('Zálohu nelze uklidit.');
+        if (file_exists($m['backup']) && !unlink($m['backup'])) throw new \RuntimeException('Zálohu nelze uklidit.');
     }
 
     private static function finish($id,$m) {
