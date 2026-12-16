@@ -7,38 +7,51 @@
   <link rel="icon" href="https://www.freshcrackers.cz/wp-content/uploads/2023/10/Fresh-Crackers-Logo.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/library/fresh-design/v1/tokens.css?v=1.0.0">
   <link rel="stylesheet" href="/static/style.css?v=058">
+  <link rel="stylesheet" href="/static/customer-ux.css?v=1">
   <link rel="stylesheet" href="/static/support.css?v=058">
 </head>
-<body>
+<body class="customer-shell">
 <button class="mobile-nav-toggle" type="button" aria-controls="app-sidebar" aria-expanded="false" aria-label="Otevřít menu">☰</button>
 <div class="nav-backdrop" hidden></div>
 <aside id="app-sidebar">
   <a class="brand brand-stacked" href="/account"><img src="https://www.freshcrackers.cz/wp-content/uploads/2023/10/Fresh-Crackers-Logo.png" alt="Fresh Crackers"><small>Fresh AI Engine · Zákaznický účet</small></a>
-  <nav>
-    <a href="/account">Účet & kredity</a>
-    <a href="/account/connectors">API konektory</a>
-    <a href="/account/developer-api">Developer API</a>
-    <a href="/account/fresh-key">Fresh Key</a>
-    <a href="/account/models">Připojené modely</a>
-    <a href="/account/feedback">Zpětná vazba</a>
-    <a href="/account/media">Optimalizace obrázků</a>
-    <a href="/account/costs">Spotřeba & provoz</a>
-    <form method="post" action="/account/logout"><button class="nav-logout" type="submit">Odhlásit se</button></form>
+  <nav class="account-work-nav" aria-label="Služby AI Engine">
+    {% for path, label in [('/account','Účet a kredity'),('/account/costs','Spotřeba a provoz'),('/account/fresh-key','Fresh Key'),('/account/media','Optimalizace obrázků'),('/account/connectors','API konektory'),('/account/developer-api','Developer API')] %}
+    <a href="{{ path }}"{% if request.path == path or (path != '/account' and request.path.startswith(path + '/')) %} aria-current="page"{% endif %}>{{ label }}</a>
+    {% endfor %}
   </nav>
+  <div class="account-nav-footer">
+    <a class="account-settings-link" href="/account/settings"{% if request.path == '/account/settings' %} aria-current="page"{% endif %}>Nastavení účtu{% if nav_account_email %}<small>{{ nav_account_email }}</small>{% endif %}</a>
+    {% if nav_credit_balance is defined %}
+    <a class="account-credit-link" href="/account#buy-credits"><small>Dostupné kredity</small><strong>{{ '%.2f'|format(nav_credit_balance) }}</strong></a>
+    {% endif %}
+    <form method="post" action="/account/logout"><button class="nav-logout" type="submit">Odhlásit se</button></form>
+  </div>
 </aside>
-<main>{% block content %}{% endblock %}</main>
+<main id="account-main">{% block content %}{% endblock %}</main>
 {% include 'support_widget.html' %}
 <script>
 (function(){
   const btn=document.querySelector('.mobile-nav-toggle'), side=document.getElementById('app-sidebar'), bg=document.querySelector('.nav-backdrop');
   if(!btn||!side||!bg)return;
-  const setOpen=(open)=>{side.classList.toggle('menu-open',open);btn.setAttribute('aria-expanded',open?'true':'false');btn.textContent=open?'×':'☰';bg.hidden=!open;document.body.classList.toggle('menu-open-body',open)};
+  const mobile=()=>window.innerWidth<=760;
+  const setOpen=(open,restore=false)=>{
+    side.classList.toggle('menu-open',open);
+    btn.setAttribute('aria-expanded',String(open));
+    btn.setAttribute('aria-label',open?'Zavřít menu':'Otevřít menu');
+    btn.textContent=open?'×':'☰';
+    bg.hidden=!open;document.body.classList.toggle('menu-open-body',open);
+    side.inert=mobile()&&!open;
+    if(restore)btn.focus();
+  };
+  setOpen(false);
   btn.addEventListener('click',()=>setOpen(!side.classList.contains('menu-open')));
-  bg.addEventListener('click',()=>setOpen(false));
-  side.addEventListener('click',e=>{if(e.target.closest('a')&&window.innerWidth<=760)setOpen(false)});
-  window.addEventListener('resize',()=>{if(window.innerWidth>760)setOpen(false)});
+  bg.addEventListener('click',()=>setOpen(false,true));
+  side.addEventListener('click',e=>{if(e.target.closest('a')&&mobile())setOpen(false)});
+  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&side.classList.contains('menu-open'))setOpen(false,true)});
+  window.addEventListener('resize',()=>{if(!mobile())setOpen(false);else side.inert=!side.classList.contains('menu-open')});
 })();
 </script>
 </body>

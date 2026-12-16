@@ -1,37 +1,47 @@
 {% extends 'account_base.html' %}
 {% block title %}Optimalizace obrázků · Fresh AI Engine{% endblock %}
 {% block content %}
-<h1>Optimalizace obrázků</h1>
-<p>Fresh Media optimalizuje obrázky centrálně. <a href="{{ product_url }}" target="_blank" rel="noopener">Zakoupit Fresh Media pro WordPress</a>.</p>
+<header class="customer-header"><div><h1>Optimalizace obrázků</h1><p>Fresh Media · centrální služba AI Engine</p></div></header>
 {% if disabled %}
-<p>Služba zatím není aktivní pro tento účet.</p>
+<section class="panel"><h2>Služba zatím není aktivní pro tento účet</h2><p>Fresh Media optimalizuje obrázky centrálně.</p><div class="customer-actions"><a class="button secondary" href="{{ product_url }}" target="_blank" rel="noopener noreferrer">Fresh Media pro WordPress ↗</a></div></section>
 {% else %}
-<p>1 kredit za každý platně přijatý obrázek do fronty, bez ohledu na výsledek. Opakování stejné úlohy se neúčtuje.</p>
-<form method="get"><label>Zdroj <select name="source"><option value="">Všechny</option>{% for s in sources %}<option value="{{ s.id }}" {% if s.id == selected %}selected{% endif %}>{{ s.name }}</option>{% endfor %}</select></label><button>Filtrovat</button></form>
-<h2>Spotřeba a skutečné úspory</h2>
-<p><strong>{{ '%g'|format(spent) }}</strong> spotřebovaných kreditů</p>
-<p>Původní kapacita: {{ '%.2f'|format(completed[1]/1048576) }} MiB · Aktuální kapacita: {{ '%.2f'|format(completed[2]/1048576) }} MiB · Úspora: {{ '%.2f'|format((completed[1]-completed[2])/1048576) }} MiB</p>
-<p>Čekající kapacita: {{ '%.2f'|format(remaining[1]/1048576) }} MiB. Úspora zahrnuje pouze potvrzené náhrady; náhledy nejsou úsporou. Staré pilotní úlohy se neúčtují zpětně.</p>
-<h2>Doporučený standard</h2>
-<p>Max. šířka {{ standard.max_width or 'původní' }} px · kvalita {{ standard.quality }} · cílová velikost {{ standard.target_kb }} KiB · formát {{ standard.format }} · průhlednost {{ standard.alpha_format }}. Cíl velikosti je orientační.</p>
-<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><label>Preferovaný formát účtu <select name="format">{% for v, label in [('default','Doporučený standard'),('JPEG','JPEG'),('WEBP','WebP'),('original','Původní')] %}<option value="{{ v }}" {% if preference == v %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label><button name="action" value="preference">Uložit</button></form>
-<p>Výjimky jednotlivých webů se nastavují v jejich pluginu. Po změně preference obnovte standard v pluginu.</p>
-<h2>Žádosti o připojení</h2>
-{% for s in pending %}
-<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="source_id" value="{{ s.id }}">
-<p>{{ s.name }} ({{ s.kind }}) · ověřovací kód {{ s.id[:8] }}. Porovnejte kód se zdrojem před potvrzením.</p>
-<button name="action" value="approve">Potvrdit</button><button name="action" value="reject">Odmítnout</button></form>
-{% else %}<p>Žádné čekající žádosti.</p>{% endfor %}
-<h2>Připojené zdroje</h2>
-{% for s in sources %}
-<section><h3>{{ s.name }} · {{ s.state }}</h3>
-{% if s.state == 'active' %}
-<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="source_id" value="{{ s.id }}"><button name="action" value="revoke">Odpojit zdroj</button></form>
-{% endif %}</section>
-{% else %}<p>Zatím žádný připojený zdroj.</p>{% endfor %}
-<h2>Posledních 50 úloh</h2>
-<table><thead><tr><th>Zdroj</th><th>Stav</th><th>Vstup</th><th>Výstup</th><th>Formát</th><th>Strženo kreditů</th></tr></thead><tbody>
-{% for j in history %}<tr><td>{{ j.source_id[:8] }}</td><td>{{ j.state }} {{ j.reason }}</td><td>{{ j.before_bytes }} B</td><td>{{ j.after_bytes }} B</td><td>{{ j.input_mime }} → {{ j.mime }}</td><td>{{ '%g'|format(charges.get(j.id,0)) }}</td></tr>{% endfor %}
-</tbody></table>
+<section class="panel">
+  <h2>Spotřeba a skutečné úspory</h2>
+  <form method="get" class="media-filter"><label>Zdroj <select name="source"><option value="">Všechny</option>{% for s in sources %}<option value="{{ s.id }}" {% if s.id == selected %}selected{% endif %}>{{ s.name }}</option>{% endfor %}</select></label><button>Filtrovat</button></form>
+  <div class="finance-metrics media-overview">
+    <section><small>Spotřebované kredity</small><strong>{{ '%g'|format(spent) }}</strong><small>Za přijaté obrázky</small></section>
+    <section><small>Původní kapacita</small><strong>{{ '%.2f'|format(completed[1]/1048576) }} MiB</strong></section>
+    <section><small>Aktuální kapacita</small><strong>{{ '%.2f'|format(completed[2]/1048576) }} MiB</strong></section>
+    <section><small>Skutečná úspora</small><strong>{{ '%.2f'|format((completed[1]-completed[2])/1048576) }} MiB</strong></section>
+    <section><small>Čekající kapacita</small><strong>{{ '%.2f'|format(remaining[1]/1048576) }} MiB</strong></section>
+  </div>
+  <p class="customer-help">1 kredit za každý platně přijatý obrázek do fronty, bez ohledu na výsledek. Opakování stejné úlohy se neúčtuje. Úspora zahrnuje jen potvrzené náhrady, nikoli náhledy. Staré pilotní úlohy se neúčtují zpětně.</p>
+</section>
+<section class="panel">
+  <h2>Připojené zdroje</h2>
+  <div class="customer-actions"><a class="button secondary" href="{{ product_url }}" target="_blank" rel="noopener noreferrer">Fresh Media pro WordPress ↗</a></div>
+  <h3>Žádosti o připojení</h3>
+  {% for s in pending %}
+  <div class="media-source"><div><strong>{{ s.name }}</strong><p>{{ s.kind }} · ověřovací kód {{ s.id[:8] }}. Porovnej kód se zdrojem.</p></div>
+  <form method="post" class="media-actions"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="source_id" value="{{ s.id }}"><button name="action" value="approve">Potvrdit</button><button class="secondary-button" name="action" value="reject">Odmítnout</button></form></div>
+  {% else %}<p>Žádné čekající žádosti.</p>{% endfor %}
+  <h3>Zdroje účtu</h3>
+  {% for s in sources %}
+  <div class="media-source"><div><strong>{{ s.name }}</strong><p>{{ {'active':'Připojeno','pending':'Čeká na potvrzení','revoked':'Odpojeno','rejected':'Odmítnuto'}.get(s.state,s.state) }}</p></div>
+  {% if s.state == 'active' %}
+  <form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="source_id" value="{{ s.id }}"><button class="secondary-button" name="action" value="revoke">Odpojit zdroj</button></form>
+  {% endif %}</div>
+  {% else %}<p>Zatím žádný připojený zdroj.</p>{% endfor %}
+</section>
+<section class="panel">
+  <h2>Doporučený standard</h2>
+  <dl><dt>Maximální šířka</dt><dd>{{ standard.max_width or 'původní' }} px</dd><dt>Kvalita</dt><dd>{{ standard.quality }}</dd><dt>Cílová velikost</dt><dd>{{ standard.target_kb }} KiB (orientační)</dd><dt>Formát</dt><dd>{{ standard.format }}</dd><dt>Průhlednost</dt><dd>{{ standard.alpha_format }}</dd></dl>
+  <form method="post" class="media-filter"><input type="hidden" name="csrf" value="{{ csrf }}"><label>Preferovaný formát účtu <select name="format">{% for v, label in [('default','Doporučený standard'),('JPEG','JPEG'),('WEBP','WebP'),('original','Původní')] %}<option value="{{ v }}" {% if preference == v %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label><button name="action" value="preference">Uložit</button></form>
+  <p class="customer-help">Výjimky jednotlivých webů nastavíš v jejich pluginu. Po změně preference obnov standard v pluginu.</p>
+</section>
+<section class="panel"><h2>Posledních 50 úloh</h2>
+<div class="customer-table-wrap"><table><thead><tr><th>Zdroj</th><th>Stav</th><th>Vstup</th><th>Výstup</th><th>Formát</th><th>Strženo kreditů</th></tr></thead><tbody>
+{% for j in history %}<tr><td>{{ j.source_id[:8] }}</td><td>{{ j.state }}{% if j.reason %}<small>{{ j.reason }}</small>{% endif %}</td><td>{{ j.before_bytes }} B</td><td>{{ j.after_bytes }} B</td><td>{{ j.input_mime }} → {{ j.mime }}</td><td>{{ '%g'|format(charges.get(j.id,0)) }}</td></tr>{% else %}<tr><td colspan="6">Zatím žádné úlohy.</td></tr>{% endfor %}
+</tbody></table></div></section>
 {% endif %}
 {% endblock %}

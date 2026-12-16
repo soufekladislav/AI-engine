@@ -1,0 +1,24 @@
+{% extends "account_base.html" %}
+{% block title %}Nastavení účtu · Fresh AI Engine{% endblock %}
+{% block content %}
+<header class="customer-header"><div><h1>Nastavení účtu</h1><p>{{ account.email }}</p></div></header>
+<section class="panel account-settings-panel">
+  <h2>Změna hesla</h2>
+  {% if linked %}
+    <p>Tvůj účet je propojený s Fresh Crackers. Heslo se spravuje centrálně a změna platí i pro ostatní připojené aplikace.</p>
+    <div class="customer-actions"><a class="button secondary" href="{{ central_url }}" target="_blank" rel="noopener noreferrer">Změnit heslo ve Fresh Crackers ↗</a></div>
+  {% else %}
+    <p>Zadej současné a nové heslo. Po uložení se přihlas znovu.</p>
+    {% if error %}<div class="notice warn" role="alert">{{ error }}</div>{% endif %}
+    <form method="post" class="stack">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label>Současné heslo<input type="password" name="current_password" required autocomplete="current-password"></label>
+      <label>Nové heslo<input type="password" name="new_password" minlength="10" maxlength="256" required autocomplete="new-password"></label>
+      <label>Potvrzení nového hesla<input type="password" name="password_confirm" minlength="10" maxlength="256" required autocomplete="new-password"></label>
+      <button type="submit">Uložit nové heslo</button>
+    </form>
+    <p class="customer-help"><a href="/account/password/forgot">Zapomněl/a jsi heslo? Obnovit e-mailem</a></p>
+  {% endif %}
+</section>
+<section class="panel account-settings-panel"><h2>Fakturační údaje a správa účtu</h2><p>Fakturaci, objednávky a správu účtu najdeš v přehledu účtu.</p><div class="customer-actions"><a class="button secondary" href="/account">Otevřít účet a kredity</a></div></section>
+{% endblock %}
