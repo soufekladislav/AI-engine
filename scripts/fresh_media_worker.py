@@ -19,6 +19,10 @@ from app.media_queue import Busy, worker_once
 
 if __name__ == "__main__":
     try:
-        print(worker_once())
+        result = worker_once()
+        print(result)
+        # Never a second transform in the same cron process; only grant a slot.
+        if result == 'ready':
+            print(worker_once(grant_only=True))
     except Busy:
         print("busy")
