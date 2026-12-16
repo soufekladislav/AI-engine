@@ -74,7 +74,7 @@ class QueueTest(unittest.TestCase):
         Image.new("RGB", (800, 600), "blue").save(buf, "JPEG", quality=100)
         data = buf.getvalue()
         payload = {"key": "a" * 64, "sha256": hashlib.sha256(data).hexdigest(),
-                   "bytes": len(data), "mime": "image/jpeg"}
+                   "bytes": len(data), "mime": "image/jpeg", "billing_version":1}
         res = self.client.post("/v1/media/jobs", headers=headers, json=payload)
         self.assertEqual(res.status_code, 201)
         self.assertEqual(self.client.post("/v1/media/jobs", headers=headers, json=payload).json["id"], res.json["id"])
@@ -92,7 +92,7 @@ class QueueTest(unittest.TestCase):
             db.add(CreditLedger(account_id=self.accounts[0], delta_credits=-99, entry_type="test", reference="zero"))
             db.commit()
         payload = {"key": "c" * 64, "sha256": hashlib.sha256(data).hexdigest(),
-                   "bytes": len(data), "mime": "image/jpeg"}
+                   "bytes": len(data), "mime": "image/jpeg", "billing_version":1}
         self.assertEqual(self.client.post("/v1/media/jobs", headers=auth, json=payload).status_code, 402)
         # Replaying the already paid job is allowed at zero balance.
         payload["key"] = "a" * 64
@@ -108,7 +108,7 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(self.client.get("/v1/media/standard", headers=auth).json["standard"]["format"], "WEBP")
         data = b"sample"
         payload = {"key":"d"*64, "sha256":hashlib.sha256(data).hexdigest(), "bytes":len(data),
-                   "mime":"image/png", "mode":"preview", "overrides":{"format":"JPEG","max_width":1920}}
+                   "mime":"image/png", "billing_version":1, "mode":"preview", "overrides":{"format":"JPEG","max_width":1920}}
         res = self.client.post("/v1/media/jobs", headers=auth, json=payload)
         self.assertEqual(res.status_code, 201)
         with self.sessions() as db:
@@ -123,6 +123,21 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(self.client.post("/v1/media/jobs", headers=auth, json=payload).status_code, 400)
         with self.sessions() as db:
             self.assertEqual(balance(db, self.accounts[0]), 99)
+
+    def test_old_client_requires_paid_consent_but_old_job_replays(self):
+        pair, auth = self.pair()
+        data = b"old"
+        sha = hashlib.sha256(data).hexdigest()
+        payload = {"key":"9"*64,"sha256":sha,"bytes":len(data),"mime":"image/png"}
+        self.assertEqual(self.client.post("/v1/media/jobs",headers=auth,json=payload).status_code,428)
+        with self.sessions() as db:
+            job=q.MediaJob(source_id=pair["id"],client_key=payload["key"],input_sha=sha,
+                           input_mime="image/png",before_bytes=len(data),policy='{"preserve_geometry":true}')
+            db.add(job); db.commit()
+            job_id=job.id
+        self.assertEqual(self.client.post("/v1/media/jobs",headers=auth,json=payload).json["id"],job_id)
+        with self.sessions() as db:
+            self.assertEqual(balance(db,self.accounts[0]),100)
 
     def test_roundtrip_isolation_ack(self):
         _, auth = self.pair()
@@ -183,7 +198,7 @@ class QueueTest(unittest.TestCase):
         Image.new("RGB", (2000, 1500), "blue").save(buf, "PNG", compress_level=0)
         data = buf.getvalue()
         payload = {"key": "b" * 64, "sha256": hashlib.sha256(data).hexdigest(),
-                   "bytes": len(data), "mime": "image/png", "preview": {"width": 1400, "format": "WEBP"}}
+                   "bytes": len(data), "mime": "image/png", "billing_version":1, "preview": {"width": 1400, "format": "WEBP"}}
         res = self.client.post("/v1/media/jobs", headers=auth, json=payload)
         self.assertEqual(res.status_code, 201)
         self.assertTrue(res.json["preview_only"])
@@ -205,7 +220,7 @@ class QueueTest(unittest.TestCase):
         Image.new("RGB", (2000,1500), "blue").save(buf, "PNG", compress_level=0)
         data = buf.getvalue()
         payload = {"key":"f"*64, "sha256":hashlib.sha256(data).hexdigest(),
-                   "bytes":len(data), "mime":"image/png", "mode":"convert",
+                   "bytes":len(data), "mime":"image/png", "billing_version":1, "mode":"convert",
                    "overrides":{"format":"JPEG","max_width":1400}}
         res = self.client.post("/v1/media/jobs", headers=auth, json=payload)
         self.assertEqual(res.status_code,201)

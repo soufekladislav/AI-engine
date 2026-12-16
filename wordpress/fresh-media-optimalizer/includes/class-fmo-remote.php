@@ -13,7 +13,7 @@ class Remote {
     const JOB = 'fmo_remote_job';
     const CRON = 'fmo_remote_poll';
     const MAX_BYTES = 16777216;
-    const TERMINAL = ['acked','failed','expired','cancelled','changed','previewed'];
+    const TERMINAL = ['acked','failed','expired','cancelled','changed','previewed','rejected'];
 
     public static function boot() {
         add_action('admin_menu', [__CLASS__, 'menu']);
@@ -221,6 +221,8 @@ class Remote {
                     $force=!empty($_POST['force']);
                     if (count($ids)>1) {
                         if ($mode==='preview') throw new \RuntimeException('Náhled testuj po jednom obrázku.');
+                        if ($mode==='convert' && !get_option('fmo_remote_verified_conversion',false))
+                            throw new \RuntimeException('Nejdřív na tomto webu ověř jednu skutečnou změnu formátu a původní URL.');
                         if (empty($_POST['auto_apply'])) throw new \RuntimeException('Dávka vyžaduje potvrzení automatické výměny.');
                         self::save_batch(['ids'=>$ids,'index'=>0,'mode'=>$mode,'overrides'=>$overrides,
                             'force'=>$force,'paused'=>false,'results'=>[]]);
@@ -278,8 +280,11 @@ class Remote {
                         throw new \RuntimeException('Aktivní úlohu nelze zahodit; vyčkej na dokončení nebo expiraci.');
                     if (get_option(self::BATCH)) {
                         $batch=get_option(self::BATCH);
-                        $batch['results'][]=['id'=>$j['attachment_id'],'state'=>$j['state']];
-                        $batch['index']++; $batch['paused']=true; self::save_batch($batch);
+                        if (($batch['ids'][$batch['index']] ?? 0)===$j['attachment_id']) {
+                            $batch['results'][]=['id'=>$j['attachment_id'],'state'=>$j['state']];
+                            $batch['index']++;
+                        }
+                        $batch['paused']=true; self::save_batch($batch);
                     }
                     delete_option(self::JOB);
                     wp_clear_scheduled_hook(self::CRON);
@@ -293,7 +298,8 @@ class Remote {
         } catch (\Throwable $e) {
             $message = $e->getMessage();
             if (in_array(sanitize_key($_POST['operation'] ?? ''),['prepare','poll','resume_batch','apply'],true))
-                self::pause_on_error($e);
+                try { self::with_lock(static function() use ($e) { self::pause_on_error($e); }); }
+                catch (\Throwable $ignored) {}
         }
         self::schedule();
         set_transient('fmo_remote_notice_'.get_current_user_id(), $message, 120);
@@ -307,9 +313,9 @@ class Remote {
         update_option('fmo_remote_last_error',substr($e->getMessage(),0,200),false);
         $batch=get_option(self::BATCH,[]);
         if ($batch) { $batch['paused']=true; self::save_batch($batch); }
-        elseif ((int)$e->getCode()===402) {
+        if (in_array((int)$e->getCode(),[402,428],true)) {
             $j=get_option(self::JOB,[]);
-            if ($j) { $j['paused']=true; self::save_job($j); }
+            if ($j && empty($j['id'])) { $j['state']='rejected'; self::save_job($j); }
         }
         self::schedule();
     }
@@ -379,8 +385,9 @@ class Remote {
                 return;
             }
         }
+        $s=null;
         if (empty($j['id'])) {
-            $payload = ['key'=>$j['key'],'sha256'=>$j['sha256'],'bytes'=>$j['bytes'],'mime'=>$j['mime']];
+            $payload = ['key'=>$j['key'],'sha256'=>$j['sha256'],'bytes'=>$j['bytes'],'mime'=>$j['mime'],'billing_version'=>1];
             if (!empty($j['preview'])) $payload['preview'] = $j['preview'];
             if (!empty($j['mode'])) {
                 $payload['mode']=$j['mode'];
@@ -396,7 +403,7 @@ class Remote {
             self::save_job($j);
         }
         $url = '/jobs/'.$j['id'];
-        $s = self::request('GET',$url,$c['token']);
+        if ($s===null) $s=self::request('GET',$url,$c['token']);
         $j['state'] = $s['state'] ?? 'unknown';
         $j['result'] = $s;
         self::save_job($j);
@@ -425,6 +432,8 @@ class Remote {
     private static function ack($j, $c) {
         $s = self::request('POST','/jobs/'.$j['id'].'/ack',$c['token'],['sha256'=>$j['result']['sha256']]);
         update_post_meta($j['attachment_id'],'_fmo_optimized_sha',$j['result']['sha256']);
+        if (($j['migration']['phase'] ?? '')==='verified' && !empty($j['migration']['alias_key']))
+            update_option('fmo_remote_verified_conversion',true,false);
         unset($j['migration']);
         $j['state']=$s['state']; $j['result']=$s;
         self::save_job($j);
@@ -560,7 +569,7 @@ class Remote {
         echo '<div class="wrap"><h1>Fresh Media</h1>';
         echo '<p><a href="https://aiengine.freshcrackers.cz/account/media" target="_blank" rel="noopener">AI Engine – optimalizace obrázků a spotřeba</a></p>';
         echo '<p>Optimalizace probíhá v AI Engine. 1 kredit za každý platně přijatý obrázek, bez ohledu na výsledek; opakovaný přenos stejné úlohy se neúčtuje.</p>';
-        echo '<p>Testovací verze: nejprve ověř jednotlivou zálohovanou přílohu. Při změně formátu se ověřuje i původní URL. Stávající náhledy zůstávají zatím beze změny.</p>';
+        echo '<p>Testovací verze: nejprve ověř jednotlivou zálohovanou přílohu. Při změně formátu se ověřuje i původní URL. Stávající náhledy zůstávají zatím beze změny. Přesměrování původních URL je závislé na aktivním pluginu. Hromadnou konverzi lze spustit až po ověření jednoho převodu formátu na tomto webu.</p>';
         if ($notice) echo '<p>'.esc_html($notice).'</p>';
         if (!$c) {
             self::form_start();

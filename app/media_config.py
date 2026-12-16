@@ -2,6 +2,7 @@
 from dataclasses import asdict
 import json
 import os
+from urllib.parse import urlparse
 from app.models import RuntimeSetting
 from app.media_optimizer import Policy, MediaError
 
@@ -10,6 +11,12 @@ STANDARD_VERSION = 1
 CREDITS_PER_IMAGE = 1
 PRODUCT_URL = "https://freshcrackers.cz/nase-pluginy/fresh-media-optimalizer/"
 OVERRIDES = {"quality", "max_width", "target_kb", "format", "png_format", "alpha_format"}
+
+
+def product_url():
+    value = os.environ.get("FRESH_MEDIA_PRODUCT_URL", PRODUCT_URL)
+    u = urlparse(value)
+    return value if u.scheme == "https" and u.hostname and not u.username and not u.password else PRODUCT_URL
 
 
 def standard():

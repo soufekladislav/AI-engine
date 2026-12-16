@@ -152,6 +152,10 @@ def register_media(app, customer_required):
                 if preview is not None and (previous.get("max_width") != preview["width"] or previous.get("format") != preview["format"]):
                     abort(409)
                 return jsonify(snapshot(existing))
+            # Existing free-pilot jobs may finish/replay, but old clients without
+            # paid-service consent cannot create new debited jobs.
+            if type(data.get("billing_version")) is not int or data["billing_version"] != 1:
+                return jsonify(error="Aktualizujte klienta pro účtování Fresh Media."), 428
             for filters, limit in (((q.MediaJob.source_id == source.id,), q.MAX_PENDING), ((), q.MAX_GLOBAL_PENDING)):
                 count = db.scalar(select(func.count()).select_from(q.MediaJob).where(q.MediaJob.state.in_(q.ACTIVE), *filters))
                 if count >= limit:
@@ -272,11 +276,13 @@ def register_media(app, customer_required):
     @customer_required
     def media_account():
         if not q.enabled():
-            return render_template("account_media.html", disabled=True, product_url=cfg.PRODUCT_URL)
+            return render_template("account_media.html", disabled=True, product_url=cfg.product_url())
         with q.lock("state.lock"), SessionLocal() as db:
             account = db.get(CustomerAccount, session["customer_account_id"])
             if not q.account_ok(db, account.id):
-                return render_template("account_media.html", disabled=True, product_url=cfg.PRODUCT_URL), 403
+                if request.method == "POST":
+                    abort(403)
+                return render_template("account_media.html", disabled=True, product_url=cfg.product_url())
             email_hash = q.digest(account.email.strip().lower().encode())
             csrf = session.setdefault("media_csrf", secrets.token_urlsafe(32))
             if request.method == "POST":
@@ -339,4 +345,4 @@ def register_media(app, customer_required):
                                    completed=completed, remaining=remaining, history=history,
                                    selected=selected, spent=spent, charges=charges,
                                    standard=cfg.standard(), preference=cfg.preference(db, account.id),
-                                   product_url=cfg.PRODUCT_URL)
+                                   product_url=cfg.product_url())
