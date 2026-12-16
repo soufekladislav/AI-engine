@@ -6,17 +6,21 @@ class Updater {
     public static function boot() {
         add_filter('site_transient_update_plugins', [__CLASS__, 'updates']);
         add_filter('plugins_api', [__CLASS__, 'info'], 20, 3);
+        add_action('load-update-core.php', [__CLASS__, 'manual_check']);
+    }
+    public static function manual_check() {
+        if (current_user_can('update_plugins') && !empty($_GET['force-check'])) delete_transient('fmo_remote_update_manifest_v3');
     }
     private static function remote() {
-        $data = get_transient('fmo_remote_update_manifest_v2');
+        $data = get_transient('fmo_remote_update_manifest_v3');
         if (is_array($data)) return $data;
         // Negative cache also prevents repeated requests after a failed check.
-        set_transient('fmo_remote_update_manifest_v2', [], HOUR_IN_SECONDS);
+        set_transient('fmo_remote_update_manifest_v3', [], HOUR_IN_SECONDS);
         $response = wp_remote_get(self::URL, ['timeout'=>3, 'headers'=>['Accept'=>'application/json']]);
         if (is_wp_error($response) || 200 !== wp_remote_retrieve_response_code($response)) return [];
         $data = json_decode(wp_remote_retrieve_body($response), true);
         if (!is_array($data) || empty($data['version']) || empty($data['package'])) return [];
-        set_transient('fmo_remote_update_manifest_v2', $data, 24 * HOUR_IN_SECONDS);
+        set_transient('fmo_remote_update_manifest_v3', $data, 24 * HOUR_IN_SECONDS);
         return $data;
     }
     public static function updates($transient) {
