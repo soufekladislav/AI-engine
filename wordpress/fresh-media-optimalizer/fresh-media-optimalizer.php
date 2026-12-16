@@ -1,8 +1,8 @@
 <?php
 /**
  * Plugin Name: Fresh Media Optimalizer
- * Description: Analýza, ověřovací vzorek a šetrná optimalizace obrázků na pozadí.
- * Version: 2.0.0-beta.5
+ * Description: Pilotní vzdálená optimalizace obrázků v AI Engine.
+ * Version: 2.1.0-beta.1
  * Author: Fresh Crackers
  * Author URI: https://www.freshcrackers.cz/
  * Plugin URI: https://www.freshcrackers.cz/nase-pluginy/fresh-media-optimalizer/
@@ -17,13 +17,14 @@
  * Requires PHP: 7.4
  */
 if (!defined('ABSPATH')) exit;
-define('FMO_VERSION', '2.0.0-beta.5');
+define('FMO_VERSION', '2.1.0-beta.1');
 define('FMO_PLUGIN_FILE', __FILE__);
 define('FMO_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('FMO_PLUGIN_URL', plugin_dir_url(__FILE__));
 require_once FMO_PLUGIN_DIR . 'includes/class-fmo-workflow.php';
 require_once FMO_PLUGIN_DIR . 'includes/class-fmo-updater.php';
-\Fresh_Media_Optimalizer\Workflow::boot();
+require_once FMO_PLUGIN_DIR . 'includes/class-fmo-remote.php';
+\Fresh_Media_Optimalizer\Remote::boot();
 \Fresh_Media_Optimalizer\Updater::boot();
-register_activation_hook(__FILE__, ['\Fresh_Media_Optimalizer\Workflow', 'activate']);
-register_deactivation_hook(__FILE__, ['\Fresh_Media_Optimalizer\Workflow', 'deactivate']);
+register_activation_hook(__FILE__, ['\Fresh_Media_Optimalizer\Remote', 'migrate']);
+register_deactivation_hook(__FILE__, ['\Fresh_Media_Optimalizer\Remote', 'deactivate']);
