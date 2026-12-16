@@ -160,12 +160,13 @@ class Remote {
                 'started'=>time(),'retry_count'=>0,'retry_at'=>0]); return;
         }
         if (empty($b['library'])) throw new \RuntimeException('Není spuštěná optimalizace knihovny.');
-        if ($action==='reset_library' && (!$j || !empty($j['admission_rejected']))) {
+        $unsubmitted=$j && empty($j['id']) && empty($j['admission_started']) && empty($j['migration']);
+        if ($action==='reset_library' && (!$j || $unsubmitted || !empty($j['admission_rejected']))) {
             if ($j) delete_option(self::JOB);
             delete_option(self::BATCH); self::touch_inventory(); return;
         }
         // Drain one already admitted or uncertain job. Never admit a new one.
-        $b['paused']=true; $b['drain']=$j && empty($j['admission_rejected']); $b['reset']=$action==='reset_library';
+        $b['paused']=true; $b['drain']=$j && !$unsubmitted && empty($j['admission_rejected']); $b['reset']=$action==='reset_library';
         $b['retry_at']=0; $b['retry_count']=0; self::save_batch($b);
     }
     private static function library_record(&$b,$j,$state) {
@@ -215,6 +216,10 @@ class Remote {
                 break;
             }
             if (!$j) return;
+        }
+        // Also check a persisted local job after a restart before any POST.
+        if (empty($j['id']) && ($j['state']??'')==='local' && get_post_meta($j['attachment_id'],'_fmo_auto_attempt_sha',true)===$j['sha256']) {
+            $j['state']='changed'; $j['auto_skip']=true; self::save_job($j);
         }
         self::advance();
         $j=get_option(self::JOB,[]);
@@ -607,6 +612,7 @@ class Remote {
         }
         $s=null;
         if (empty($j['id'])) {
+            if (empty($j['admission_started'])) { $j['admission_started']=true; self::save_job($j); }
             $payload = ['key'=>$j['key'],'sha256'=>$j['sha256'],'bytes'=>$j['bytes'],'mime'=>$j['mime'],'billing_version'=>1];
             if (!empty($j['preview'])) $payload['preview'] = $j['preview'];
             if (!empty($j['mode'])) {
@@ -855,8 +861,11 @@ class Remote {
                 echo '<p>Jde o snímek hlavních souborů, bez náhledů a odvozených originálů. Rozdíl vůči cíli není změřená ani garantovaná úspora. Po výměně obnov inventuru.</p>';
                 if (!empty($i['report_error'])) echo '<p>Souhrn do AI Engine: '.esc_html($i['report_error']).'</p>';
             } else echo '<p>Inventura zatím neproběhla. Analýza je bez kreditů a obrázky nikam neodesílá.</p>';
-            self::form_start();
-            echo '<button class="button" name="operation" value="inventory">'.($i?'Obnovit analýzu':'Analyzovat knihovnu').'</button></form></section>';
+            if (empty($batch['library']) || !empty($batch['complete'])) {
+                self::form_start();
+                echo '<button class="button" name="operation" value="inventory">'.($i?'Obnovit analýzu':'Analyzovat knihovnu').'</button></form>';
+            }
+            echo '</section>';
         }
 
         if ($active) {
@@ -885,7 +894,7 @@ class Remote {
         }
 
         if ($active && self::finished($j,$batch)) {
-            echo '<section class="fmo-card"><h2>Optimalizace obrázků</h2><p>Vyber obrázky hromadnou akcí v knihovně médií (seznam), nebo zadej až 50 ID.</p><div class="fmo-actions"><a class="button" href="'.esc_url(admin_url('upload.php?mode=list')).'">Knihovna médií</a></div>';
+            echo '<details class="fmo-card"'.(!empty($_GET['fmo_ids'])?' open':'').'><summary>Test obrázku nebo ruční výběr</summary><p>Vyber obrázky hromadnou akcí v knihovně médií (seznam), nebo zadej až 50 ID.</p><div class="fmo-actions"><a class="button" href="'.esc_url(admin_url('upload.php?mode=list')).'">Knihovna médií</a></div>';
             $inventory=get_option(self::INVENTORY,[]);
             $ids=sanitize_text_field(wp_unslash($_GET['fmo_ids'] ?? implode(',',array_slice((array)($inventory['candidates'] ?? []),0,50))));
             if (!empty($_GET['fmo_truncated'])) echo '<p>Výběr byl omezen na prvních 50 příloh.</p>';
@@ -898,7 +907,7 @@ class Remote {
             echo '<div class="fmo-checks"><p><label><input type="checkbox" name="force" value="1"> Záměrně znovu optimalizovat již optimalizované obrázky</label></p>';
             echo '<p><label><input type="checkbox" name="accept_charge" value="1" required> Souhlasím s účtováním 1 kreditu za přijetí každého obrázku do fronty.</label></p>';
             echo '<p><label><input type="checkbox" name="auto_apply" value="1"> U dávky po ověření výsledků automaticky vyměnit soubory (nejprve otestuj jeden).</label></p></div>';
-            echo '<button class="button" name="operation" value="test_first">Test prvního obrázku</button> <button class="button button-primary" name="operation" value="prepare">Zařadit k optimalizaci</button></form></section>';
+            echo '<button class="button" name="operation" value="test_first">Test prvního obrázku</button> <button class="button button-primary" name="operation" value="prepare">Zařadit k optimalizaci</button></form></details>';
         }
 
         if ($batch && empty($batch['library'])) {
