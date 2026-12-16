@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Fresh Media Optimalizer
  * Description: Pilotní vzdálená optimalizace obrázků v AI Engine.
- * Version: 2.1.0-beta.1
+ * Version: 2.1.0-beta.2
  * Author: Fresh Crackers
  * Author URI: https://www.freshcrackers.cz/
  * Plugin URI: https://www.freshcrackers.cz/nase-pluginy/fresh-media-optimalizer/
@@ -17,7 +17,7 @@
  * Requires PHP: 7.4
  */
 if (!defined('ABSPATH')) exit;
-define('FMO_VERSION', '2.1.0-beta.1');
+define('FMO_VERSION', '2.1.0-beta.2');
 define('FMO_PLUGIN_FILE', __FILE__);
 define('FMO_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('FMO_PLUGIN_URL', plugin_dir_url(__FILE__));

@@ -5,7 +5,7 @@
 {% if disabled %}
 <p>Fresh Media je připravováno pro pilotní provoz. Služba zatím není aktivní.</p>
 {% else %}
-<p>Pilotní provoz bez komerčního účtování. WordPress zachovává formát a rozměry souborů.</p>
+<p>Pilotní provoz bez komerčního účtování. WordPress: bezpečná komprese zachovává formát a rozměry; náhled konverze je samostatný a nemění originál.</p>
 <h2>Výsledky potvrzené zdrojem</h2>
 <form method="get"><label>Zdroj <select name="source"><option value="">Všechny</option>{% for s in sources %}<option value="{{ s.id }}" {% if s.id == selected %}selected{% endif %}>{{ s.name }}</option>{% endfor %}</select></label><button>Filtrovat</button></form>
 <p>Dokončeno: {{ completed[0] }} · Původní kapacita: {{ '%.2f'|format(completed[1]/1048576) }} MB · Aktuální kapacita: {{ '%.2f'|format(completed[2]/1048576) }} MB · Úspora: {{ '%.2f'|format((completed[1]-completed[2])/1048576) }} MB</p>
@@ -27,7 +27,7 @@
 <label>Cílové kB <select name="target_kb">{% for v in [0,150,250,500] %}<option value="{{ v }}" {% if p.target_kb == v %}selected{% endif %}>{{ v or 'Bez cíle' }}</option>{% endfor %}</select></label>
 <label>Formát <select name="format">{% for v in ['auto','original','JPEG','WEBP'] %}<option {% if p.format == v %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
 <button name="action" value="settings">Uložit</button><button name="action" value="revoke" formnovalidate>Odpojit zdroj</button></form>
-{% if s.kind == 'wordpress' %}<p>V pilotu má WordPress přednostně zachovaný formát a rozměry kvůli existujícím URL a metadatům.</p>{% endif %}
+{% if s.kind == 'wordpress' %}<p>Náhled konverze (1400 / 1920 / 2560 px) se volí v pluginu. Stav previewed není skutečná úspora; originál zůstává.</p>{% endif %}
 {% endif %}</section>
 {% endfor %}
 <h2>Posledních 50 úloh</h2>

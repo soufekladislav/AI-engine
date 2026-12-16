@@ -19,6 +19,8 @@ class Policy:
     target_kb: int = 250
     format: str = "auto"
     preserve_geometry: bool = False
+    max_width: int = 0
+    preview_only: bool = False
 
     def __post_init__(self):
         if type(self.quality) is not int or not 50 <= self.quality <= 100:
@@ -29,8 +31,10 @@ class Policy:
             raise MediaError("invalid target_kb")
         if self.format not in ("auto", "original", "JPEG", "WEBP"):
             raise MediaError("invalid format")
-        if type(self.preserve_geometry) is not bool:
-            raise MediaError("invalid preserve_geometry")
+        if type(self.preserve_geometry) is not bool or type(self.preview_only) is not bool:
+            raise MediaError("invalid geometry or preview flag")
+        if type(self.max_width) is not int or self.max_width not in (0, 1400, 1920, 2560):
+            raise MediaError("invalid max_width")
 
 
 @dataclass(frozen=True)
@@ -81,6 +85,9 @@ def optimize(data: bytes, policy: Policy = Policy()) -> Result:
                     output_format = "PNG"
                 if not policy.preserve_geometry and policy.max_side:
                     image.thumbnail((policy.max_side, policy.max_side), Image.Resampling.LANCZOS)
+                if not policy.preserve_geometry and policy.max_width and image.width > policy.max_width:
+                    height = max(1, round(image.height * policy.max_width / image.width))
+                    image = image.resize((policy.max_width, height), Image.Resampling.LANCZOS)
                 image = image.convert("RGBA" if alpha else "RGB")
                 # Keep the embedded color profile where conversion does not change color space.
                 icc = source.info.get("icc_profile") if source.mode in ("RGB", "RGBA") else None

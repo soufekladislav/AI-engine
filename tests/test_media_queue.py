@@ -130,6 +130,28 @@ class QueueTest(unittest.TestCase):
             with self.assertRaises(q.Busy):
                 q.worker_once()
 
+    def test_conversion_preview_cannot_be_acked_as_savings(self):
+        _, auth = self.pair()
+        buf = io.BytesIO()
+        Image.new("RGB", (2000, 1500), "blue").save(buf, "PNG", compress_level=0)
+        data = buf.getvalue()
+        payload = {"key": "b" * 64, "sha256": hashlib.sha256(data).hexdigest(),
+                   "bytes": len(data), "mime": "image/png", "preview": {"width": 1400, "format": "WEBP"}}
+        res = self.client.post("/v1/media/jobs", headers=auth, json=payload)
+        self.assertEqual(res.status_code, 201)
+        self.assertTrue(res.json["preview_only"])
+        url = "/v1/media/jobs/" + res.json["id"]
+        self.assertEqual(q.worker_once(), "granted")
+        self.assertEqual(self.client.post(url + "/upload", headers=auth, data=data,
+                                          content_type="application/octet-stream").status_code, 200)
+        self.assertEqual(q.worker_once(), "ready")
+        status = self.client.get(url, headers=auth).json
+        self.assertEqual((status["width"], status["height"], status["mime"]), (1400, 1050, "image/webp"))
+        self.assertEqual(self.client.post(url + "/ack", headers=auth, json={"sha256": status["sha256"]}).status_code, 409)
+        self.assertEqual(self.client.get(url + "/result", headers=auth).status_code, 200)
+        self.assertEqual(self.client.post(url + "/preview-close", headers=auth, json={}).json["state"], "previewed")
+        self.assertFalse(list(Path(self.temp.name).glob("*.out")))
+
     def test_disabled_default(self):
         with patch.dict(os.environ, {"FRESH_MEDIA_ENABLED": "0"}):
             self.assertEqual(self.client.post("/v1/media/pair", json={}).status_code, 503)

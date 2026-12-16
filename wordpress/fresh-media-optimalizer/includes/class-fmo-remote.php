@@ -9,6 +9,7 @@ class Remote {
     const JOB = 'fmo_remote_job';
     const CRON = 'fmo_remote_poll';
     const MAX_BYTES = 16777216;
+    const TERMINAL = ['acked','failed','expired','cancelled','changed','previewed'];
 
     public static function boot() {
         add_action('admin_menu', [__CLASS__, 'menu']);
@@ -27,7 +28,8 @@ class Remote {
             Workflow::deactivate();
             update_option('fmo_remote_migration', FMO_VERSION, false);
         }
-        if (get_option(self::JOB) && !wp_next_scheduled(self::CRON))
+        $job = get_option(self::JOB, []);
+        if ($job && !in_array($job['state'] ?? '', self::TERMINAL, true) && !wp_next_scheduled(self::CRON))
             wp_schedule_event(time() + 60, 'fmo_remote_minute', self::CRON);
     }
 
@@ -107,6 +109,10 @@ class Remote {
         check_admin_referer('fmo_remote');
         $message = '';
         try {
+            if (sanitize_key($_POST['operation'] ?? '') === 'download_preview') {
+                self::with_lock([__CLASS__, 'download_preview']);
+                exit;
+            }
             self::with_lock(function () {
                 $action = sanitize_key($_POST['operation'] ?? '');
                 if ($action === 'pair') {
@@ -130,6 +136,15 @@ class Remote {
                     // Persist idempotency key before sending any request.
                     $j = ['attachment_id'=>$id,'key'=>hash('sha256',wp_generate_uuid4()),'sha256'=>$a['sha256'],
                         'bytes'=>$a['bytes'],'mime'=>$a['mime'],'width'=>$a['width'],'height'=>$a['height'],'state'=>'local'];
+                    $mode = sanitize_key($_POST['mode'] ?? 'same');
+                    if ($mode === 'preview') {
+                        $width = absint($_POST['preview_width'] ?? 1400);
+                        $format = strtoupper(sanitize_key($_POST['preview_format'] ?? 'webp'));
+                        if ($format === 'ORIGINAL') $format = 'original';
+                        if (!in_array($width,[1400,1920,2560],true) || !in_array($format,['WEBP','JPEG','original'],true))
+                            throw new \RuntimeException('Neplatné parametry konverze.');
+                        $j['preview'] = ['width'=>$width,'format'=>$format];
+                    } elseif ($mode !== 'same') throw new \RuntimeException('Neznámý režim.');
                     self::save_job($j);
                     self::advance();
                 } elseif ($action === 'poll') {
@@ -138,7 +153,13 @@ class Remote {
                     self::apply();
                 } elseif ($action === 'clear') {
                     $j = get_option(self::JOB, []);
-                    if (!in_array($j['state'] ?? '', ['acked','failed','expired','cancelled','changed'], true))
+                    if (!empty($j['preview']) && ($j['state'] ?? '') === 'ready') {
+                        $c = self::connection();
+                        $s = self::request('POST','/jobs/'.$j['id'].'/preview-close',$c['token'],[]);
+                        $j['state'] = $s['state'];
+                        self::save_job($j);
+                    }
+                    if (!in_array($j['state'] ?? '', self::TERMINAL, true))
                         throw new \RuntimeException('Aktivní úlohu nelze zahodit; vyčkej na dokončení nebo expiraci.');
                     delete_option(self::JOB);
                     wp_clear_scheduled_hook(self::CRON);
@@ -165,12 +186,16 @@ class Remote {
 
     public static function advance() {
         $j = get_option(self::JOB, []);
-        if (!$j || in_array($j['state'], ['acked','failed','expired','cancelled','changed'], true)) {
+        if (!$j || in_array($j['state'], self::TERMINAL, true)) {
             wp_clear_scheduled_hook(self::CRON); return;
         }
         $c = self::connection();
         if (empty($j['id'])) {
-            $s = self::request('POST','/jobs',$c['token'],['key'=>$j['key'],'sha256'=>$j['sha256'],'bytes'=>$j['bytes'],'mime'=>$j['mime']]);
+            $payload = ['key'=>$j['key'],'sha256'=>$j['sha256'],'bytes'=>$j['bytes'],'mime'=>$j['mime']];
+            if (!empty($j['preview'])) $payload['preview'] = $j['preview'];
+            $s = self::request('POST','/jobs',$c['token'],$payload);
+            if (!empty($j['preview']) && empty($s['preview_only']))
+                throw new \RuntimeException('Nejdřív aktualizuj AI Engine: režim konverze není podporovaný.');
             if (!self::is_id($s['id'] ?? '')) throw new \RuntimeException('Neplatné ID úlohy.');
             $j['id'] = $s['id'];
             self::save_job($j);
@@ -190,7 +215,7 @@ class Remote {
                 throw new \RuntimeException('Vstup se změnil při čtení.');
             $s = self::request('POST',$url.'/upload',$c['token'],$data,true);
             $j['state'] = $s['state']; $j['result'] = $s; self::save_job($j);
-        } elseif ($j['state'] === 'ready') {
+        } elseif ($j['state'] === 'ready' && empty($j['preview'])) {
             // Recover from crash or failed acknowledgement after an atomic replacement.
             $a = self::asset($j['attachment_id']);
             if (!empty($s['sha256']) && $a['sha256'] === $s['sha256']) {
@@ -198,6 +223,7 @@ class Remote {
                 self::ack($j,$c);
             }
         }
+        if (in_array($j['state'], self::TERMINAL, true)) wp_clear_scheduled_hook(self::CRON);
         delete_option('fmo_remote_last_error');
     }
 
@@ -211,6 +237,8 @@ class Remote {
     private static function apply() {
         self::advance();
         $j = get_option(self::JOB, []);
+        if (!empty($j['preview']) || !empty($j['result']['preview_only']))
+            throw new \RuntimeException('Náhled konverze nesmí přepsat původní přílohu.');
         if (($j['state'] ?? '') === 'acked') return;
         if (($j['state'] ?? '') !== 'ready') throw new \RuntimeException('Výsledek není připraven.');
         $c = self::connection();
@@ -247,6 +275,39 @@ class Remote {
             // WordPress stores filesize in attachment metadata in newer versions.
             self::finalize_metadata($j);
             self::ack($j,$c);
+        } finally { if (is_file($tmp)) @unlink($tmp); }
+    }
+
+    public static function download_preview() {
+        self::advance();
+        $j = get_option(self::JOB, []);
+        $s = $j['result'] ?? [];
+        if (empty($j['preview']) || empty($s['preview_only']) || ($j['state'] ?? '') !== 'ready')
+            throw new \RuntimeException('Náhled konverze není připraven.');
+        $extensions = ['image/jpeg'=>'jpg','image/png'=>'png','image/webp'=>'webp','image/gif'=>'gif'];
+        $ext = $extensions[$s['mime'] ?? ''] ?? '';
+        if (!$ext || !preg_match('/^[a-f0-9]{64}$/D', $s['sha256'] ?? '') ||
+            (int)($s['after_bytes'] ?? 0) <= 0 || (int)$s['after_bytes'] > self::MAX_BYTES)
+            throw new \RuntimeException('Neplatná metadata náhledu.');
+        $tmp = wp_tempnam('fmo-preview');
+        if (!$tmp) throw new \RuntimeException('Nelze vytvořit dočasný soubor.');
+        try {
+            chmod($tmp,0600);
+            $c = self::connection();
+            self::request('GET','/jobs/'.$j['id'].'/result',$c['token'],null,false,$tmp);
+            clearstatcache(true,$tmp);
+            $info = getimagesize($tmp);
+            if (!$info || $info['mime'] !== $s['mime'] || $info[0] !== (int)$s['width'] ||
+                $info[1] !== (int)$s['height'] || filesize($tmp) !== (int)$s['after_bytes'] ||
+                hash_file('sha256',$tmp) !== $s['sha256'])
+                throw new \RuntimeException('Kontrola náhledu selhala.');
+            if (headers_sent()) throw new \RuntimeException('Nelze odeslat soubor.');
+            nocache_headers();
+            header('Content-Type: '.$s['mime']);
+            header('X-Content-Type-Options: nosniff');
+            header('Content-Length: '.filesize($tmp));
+            header('Content-Disposition: attachment; filename="fresh-media-'.absint($j['attachment_id']).'.'.$ext.'"');
+            readfile($tmp);
         } finally { if (is_file($tmp)) @unlink($tmp); }
     }
 
@@ -289,7 +350,10 @@ class Remote {
         }
         if (($c['state'] ?? '') === 'active' && !$j) {
             self::form_start();
-            echo '<p><label>ID testovací přílohy <input type="number" min="1" name="attachment_id" required></label> <button class="button button-primary" name="operation" value="prepare">Připravit vzorek</button></p></form>';
+            echo '<p><label>ID testovací přílohy <input type="number" min="1" name="attachment_id" required></label></p>';
+            echo '<p><label>Režim <select name="mode"><option value="preview">Náhled konverze (bez změny originálu)</option><option value="same">Komprese při zachování URL, formátu a rozměrů</option></select></label></p>';
+            echo '<p><label>Max. šířka náhledu <select name="preview_width"><option value="1400">1400 px – běžné obrázky</option><option value="1920">1920 px – header</option><option value="2560">2560 px – výjimka</option></select></label> <label>Formát <select name="preview_format"><option value="webp">WebP</option><option value="jpeg">JPEG</option><option value="original">Původní</option></select></label></p>';
+            echo '<button class="button button-primary" name="operation" value="prepare">Připravit vzorek</button></form>';
         }
         if ($j) {
             echo '<h2>Úloha</h2><p>ID přílohy: '.esc_html($j['attachment_id']).' · Stav: '.esc_html($j['state']).'</p>';
@@ -298,8 +362,12 @@ class Remote {
             if ($error) echo '<p>'.esc_html($error).'</p>';
             self::form_start();
             echo '<button class="button" name="operation" value="poll">Aktualizovat stav</button> ';
-            if ($j['state'] === 'ready') echo '<button class="button button-primary" name="operation" value="apply">Potvrdit nahrazení souboru</button> ';
-            if (in_array($j['state'],['acked','failed','expired','cancelled','changed'],true)) echo '<button class="button" name="operation" value="clear">Uzavřít vzorek</button>';
+            if (!empty($j['preview'])) {
+                echo '<p>Náhled konverze – originál se nemění. Nezapočítává se jako skutečná úspora.</p>';
+                if (!empty($j['result']['width'])) echo '<p>Výstup: '.esc_html($j['result']['width'].' × '.$j['result']['height'].' · '.$j['result']['mime']).'</p>';
+                if ($j['state'] === 'ready') echo '<button class="button button-primary" name="operation" value="download_preview">Stáhnout náhled</button> ';
+            } elseif ($j['state'] === 'ready') echo '<button class="button button-primary" name="operation" value="apply">Potvrdit nahrazení souboru</button> ';
+            if (in_array($j['state'],self::TERMINAL,true) || (!empty($j['preview']) && $j['state'] === 'ready')) echo '<button class="button" name="operation" value="clear">Uzavřít vzorek</button>';
             echo '</form>';
         }
         echo '</div>';

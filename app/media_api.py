@@ -44,7 +44,8 @@ def register_media(app, customer_required):
     def snapshot(job):
         return dict(id=job.id, state=job.state, reason=job.reason, deadline=job.deadline,
                     before_bytes=job.before_bytes, after_bytes=job.after_bytes,
-                    mime=job.mime, width=job.width, height=job.height, sha256=job.output_sha)
+                    mime=job.mime, width=job.width, height=job.height, sha256=job.output_sha,
+                    preview_only=bool(json.loads(job.policy).get("preview_only", False)))
 
     @app.before_request
     def media_enabled():
@@ -92,15 +93,30 @@ def register_media(app, customer_required):
         data = json_body()
         sha, key, mime = data.get("sha256"), data.get("key"), data.get("mime")
         size = data.get("bytes")
+        preview = data.get("preview")
+        if preview is not None:
+            if not isinstance(preview, dict) or set(preview) != {"width", "format"}:
+                abort(400)
+            if type(preview["width"]) is not int or preview["width"] not in (1400, 1920, 2560):
+                abort(400)
+            if preview["format"] not in ("WEBP", "JPEG", "original"):
+                abort(400)
         if not isinstance(sha, str) or not HEX.fullmatch(sha) or not isinstance(key, str) or not HEX.fullmatch(key):
             abort(400)
         if type(size) is not int or not 1 <= size <= MAX_BYTES or mime not in FORMATS.values():
             abort(400)
         with q.lock("state.lock"), SessionLocal() as db:
             source = token_source(db)
+            if preview is not None and source.kind != "wordpress":
+                abort(400)
             existing = db.scalar(select(q.MediaJob).where(q.MediaJob.source_id == source.id, q.MediaJob.client_key == key))
             if existing:
                 if (existing.input_sha, existing.before_bytes, existing.input_mime) != (sha, size, mime):
+                    abort(409)
+                previous = json.loads(existing.policy)
+                if bool(previous.get("preview_only")) != (preview is not None):
+                    abort(409)
+                if preview is not None and (previous.get("max_width") != preview["width"] or previous.get("format") != preview["format"]):
                     abort(409)
                 return jsonify(snapshot(existing))
             for filters, limit in (((q.MediaJob.source_id == source.id,), q.MAX_PENDING), ((), q.MAX_GLOBAL_PENDING)):
@@ -109,6 +125,10 @@ def register_media(app, customer_required):
                     abort(429)
             policy = json.loads(source.policy)
             policy["preserve_geometry"] = source.kind == "wordpress"
+            policy["preview_only"] = False
+            if preview is not None:
+                policy.update(preserve_geometry=False, preview_only=True, max_side=0,
+                              max_width=preview["width"], format=preview["format"])
             policy = Policy(**policy)
             job = q.MediaJob(source_id=source.id, client_key=key, input_sha=sha,
                              input_mime=mime, before_bytes=size, policy=json.dumps(asdict(policy)))
@@ -164,12 +184,28 @@ def register_media(app, customer_required):
         data = json_body()
         with q.lock("state.lock"), SessionLocal() as db:
             job = own_job(db, token_source(db), job_id)
+            if json.loads(job.policy).get("preview_only"):
+                abort(409)
             if job.state not in ("ready", "acked") or data.get("sha256") != job.output_sha:
                 abort(409)
             if job.state == "ready":
                 if job.deadline <= q.now():
                     abort(409)
                 q.state(job, "acked", job.reason)
+                db.commit()
+            q.remove_files(job.id)
+            return jsonify(snapshot(job))
+
+    @app.post("/v1/media/jobs/<job_id>/preview-close")
+    def media_preview_close(job_id):
+        with q.lock("state.lock"), SessionLocal() as db:
+            job = own_job(db, token_source(db), job_id)
+            if not json.loads(job.policy).get("preview_only"):
+                abort(409)
+            if job.state not in ("ready", "previewed", "expired"):
+                abort(409)
+            if job.state == "ready":
+                q.state(job, "previewed" if job.deadline > q.now() else "expired", job.reason)
                 db.commit()
             q.remove_files(job.id)
             return jsonify(snapshot(job))

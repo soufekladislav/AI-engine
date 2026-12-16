@@ -39,3 +39,7 @@ This branch is NOT a production release. The existing WordPress repository must 
 - WordPress automatic uploads, library inventory, batch cursor, generated thumbnails and original files, URL migration for format/size changes, reversible production apply, offload compatibility, and integration with existing WP caches/CDN remain open. No mass rollout.
 - Linda under superadmin, integration with the existing scheduling/credits accounting and idempotent reservation/settlement remain open. Pilot is not billed.
 - Actual release, manifest endpoint publication, Git history and issues consolidation, old repository removal remain open. Keep issue #42 in progress.
+
+## Conversion preview beta.2
+
+WP can request a separate conversion preview with width 1400 (default), 1920 or 2560 (header exceptions), WebP (default), JPEG or original. No upscaling. This does not change original URLs or attachment metadata. The preview can be downloaded and closed; preview-close cleans transient output and never contributes to actual acknowledged savings. Existing jobs and original-format apply remain unchanged. The worker preserves animation and transparency and may return the original when no smaller output is possible. Automatic migration of existing references, thumbnails and rollback remains a separate acceptance task. Deploy updated Engine before the new client; do not enable fleet-wide updates.
