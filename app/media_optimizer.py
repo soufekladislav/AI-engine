@@ -21,6 +21,9 @@ class Policy:
     preserve_geometry: bool = False
     max_width: int = 0
     preview_only: bool = False
+    png_format: str = "inherit"
+    alpha_format: str = "auto"
+    request_signature: str = ""
 
     def __post_init__(self):
         if type(self.quality) is not int or not 50 <= self.quality <= 100:
@@ -29,12 +32,18 @@ class Policy:
             raise MediaError("invalid max_side")
         if type(self.target_kb) is not int or self.target_kb not in (0, 150, 250, 500):
             raise MediaError("invalid target_kb")
-        if self.format not in ("auto", "original", "JPEG", "WEBP"):
+        if self.format not in ("auto", "original", "JPEG", "WEBP", "PNG"):
             raise MediaError("invalid format")
         if type(self.preserve_geometry) is not bool or type(self.preview_only) is not bool:
             raise MediaError("invalid geometry or preview flag")
-        if type(self.max_width) is not int or self.max_width not in (0, 1400, 1920, 2560):
+        if type(self.max_width) is not int or self.max_width not in (0, 800, 1200, 1400, 1600, 1920, 2560):
             raise MediaError("invalid max_width")
+        if self.png_format not in ("inherit", "original", "JPEG", "WEBP", "PNG"):
+            raise MediaError("invalid png_format")
+        if self.alpha_format not in ("auto", "original", "PNG", "WEBP"):
+            raise MediaError("invalid alpha_format")
+        if not isinstance(self.request_signature, str) or len(self.request_signature) > 64:
+            raise MediaError("invalid request signature")
 
 
 @dataclass(frozen=True)
@@ -81,6 +90,11 @@ def optimize(data: bytes, policy: Policy = Policy()) -> Result:
                     output_format = "WEBP" if alpha else "JPEG"
                 else:
                     output_format = policy.format
+                if not policy.preserve_geometry:
+                    if fmt == "PNG" and not alpha and policy.png_format != "inherit":
+                        output_format = fmt if policy.png_format == "original" else policy.png_format
+                    if alpha and policy.alpha_format != "auto":
+                        output_format = fmt if policy.alpha_format == "original" else policy.alpha_format
                 if alpha and output_format == "JPEG":
                     output_format = "PNG"
                 if not policy.preserve_geometry and policy.max_side:

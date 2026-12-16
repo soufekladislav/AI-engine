@@ -6,7 +6,9 @@ import secrets
 from flask import abort, jsonify, redirect, render_template, request, session, Response
 from sqlalchemy import select, func
 from app.db import SessionLocal
-from app.models import CustomerAccount
+from app.models import CustomerAccount, CreditLedger
+from app.cost_accounting import _locked_account, _balance
+from app import media_config as cfg
 from app.media_optimizer import Policy, MediaError, MAX_BYTES, FORMATS
 from app import media_queue as q
 
@@ -88,12 +90,27 @@ def register_media(app, customer_required):
             source = token_source(db, pending=True)
             return jsonify(state=source.state)
 
+    @app.get("/v1/media/standard")
+    def media_standard():
+        with SessionLocal() as db:
+            source = token_source(db)
+            return jsonify(version=cfg.STANDARD_VERSION, standard=cfg.account_standard(db, source.account_id),
+                           credits_per_image=cfg.CREDITS_PER_IMAGE)
+
     @app.post("/v1/media/jobs")
     def media_submit():
         data = json_body()
         sha, key, mime = data.get("sha256"), data.get("key"), data.get("mime")
         size = data.get("bytes")
         preview = data.get("preview")
+        overrides = data.get("overrides")
+        mode = data.get("mode")
+        if mode is not None and mode not in ("preview", "same", "convert"):
+            abort(400)
+        if overrides is not None and (not isinstance(overrides, dict) or mode is None):
+            abort(400)
+        if preview is not None and mode is not None:
+            abort(400)
         if preview is not None:
             if not isinstance(preview, dict) or set(preview) != {"width", "format"}:
                 abort(400)
@@ -105,16 +122,33 @@ def register_media(app, customer_required):
             abort(400)
         if type(size) is not int or not 1 <= size <= MAX_BYTES or mime not in FORMATS.values():
             abort(400)
+        signature = q.digest(json.dumps({"mode": mode, "overrides": overrides}, sort_keys=True,
+                                       separators=(",", ":")).encode()) if mode is not None else ""
         with q.lock("state.lock"), SessionLocal() as db:
             source = token_source(db)
+            account_id = source.account_id
+            # Same DB row lock as other AI Engine credit consumers. It resets the
+            # read-only transaction before locking (MariaDB REPEATABLE READ).
+            if _locked_account(db, account_id) is None:
+                abort(403)
+            source = token_source(db)
+            if source.account_id != account_id:
+                abort(403)
             if preview is not None and source.kind != "wordpress":
                 abort(400)
+            if mode == "preview" and source.kind != "wordpress":
+                abort(400)
+            # Real WP conversion remains gated until its URL/rollback pilot is verified.
+            if mode == "convert" and source.kind == "wordpress":
+                abort(409)
             existing = db.scalar(select(q.MediaJob).where(q.MediaJob.source_id == source.id, q.MediaJob.client_key == key))
             if existing:
                 if (existing.input_sha, existing.before_bytes, existing.input_mime) != (sha, size, mime):
                     abort(409)
                 previous = json.loads(existing.policy)
-                if bool(previous.get("preview_only")) != (preview is not None):
+                if previous.get("request_signature", "") != signature:
+                    abort(409)
+                if bool(previous.get("preview_only")) != (preview is not None or mode == "preview"):
                     abort(409)
                 if preview is not None and (previous.get("max_width") != preview["width"] or previous.get("format") != preview["format"]):
                     abort(409)
@@ -123,16 +157,27 @@ def register_media(app, customer_required):
                 count = db.scalar(select(func.count()).select_from(q.MediaJob).where(q.MediaJob.state.in_(q.ACTIVE), *filters))
                 if count >= limit:
                     abort(429)
-            policy = json.loads(source.policy)
-            policy["preserve_geometry"] = source.kind == "wordpress"
-            policy["preview_only"] = False
-            if preview is not None:
-                policy.update(preserve_geometry=False, preview_only=True, max_side=0,
-                              max_width=preview["width"], format=preview["format"])
-            policy = Policy(**policy)
+            try:
+                local = dict(overrides or {})
+                if preview is not None:
+                    # Backward compatibility with beta.2: explicitly chosen format.
+                    local = {"max_width": preview["width"], "format": preview["format"],
+                             "alpha_format": "auto", "png_format": "inherit"}
+                policy = cfg.resolve(db, account_id, local,
+                    preserve_geometry=(source.kind == "wordpress" and preview is None and mode != "preview") or mode == "same",
+                    preview_only=preview is not None or mode == "preview", signature=signature)
+            except (MediaError, ValueError, TypeError):
+                abort(400)
+            if _balance(db, account_id) < cfg.CREDITS_PER_IMAGE:
+                return jsonify(error="Nedostatek kreditů v AI Engine."), 402
             job = q.MediaJob(source_id=source.id, client_key=key, input_sha=sha,
                              input_mime=mime, before_bytes=size, policy=json.dumps(asdict(policy)))
             db.add(job)
+            db.flush()
+            db.add(CreditLedger(account_id=account_id, delta_credits=-cfg.CREDITS_PER_IMAGE,
+                                entry_type="media_optimization", reference=job.id,
+                                note=("Fresh Media: " + source.name)[:255]))
+            # Queue acceptance and permanent debit commit together. No charging at ACK.
             db.commit()
             return jsonify(snapshot(job)), 201
 
@@ -214,18 +259,25 @@ def register_media(app, customer_required):
     @customer_required
     def media_account():
         if not q.enabled():
-            return render_template("account_media.html", disabled=True)
+            return render_template("account_media.html", disabled=True, product_url=cfg.PRODUCT_URL)
         with q.lock("state.lock"), SessionLocal() as db:
             account = db.get(CustomerAccount, session["customer_account_id"])
             if not q.account_ok(db, account.id):
-                return render_template("account_media.html", disabled=True), 403
+                return render_template("account_media.html", disabled=True, product_url=cfg.PRODUCT_URL), 403
             email_hash = q.digest(account.email.strip().lower().encode())
             csrf = session.setdefault("media_csrf", secrets.token_urlsafe(32))
             if request.method == "POST":
                 if not secrets.compare_digest(csrf, request.form.get("csrf", "")):
                     abort(403)
-                source = db.get(q.Source, request.form.get("source_id", ""))
                 action = request.form.get("action")
+                if action == "preference":
+                    try:
+                        cfg.set_preference(db, account.id, request.form.get("format", ""))
+                    except MediaError:
+                        abort(400)
+                    db.commit()
+                    return redirect("/account/media", code=303)
+                source = db.get(q.Source, request.form.get("source_id", ""))
                 if not source:
                     abort(404)
                 if source.state == "pending" and source.email_hash == email_hash and source.created >= q.now() - q.PAIR_TTL:
@@ -238,13 +290,6 @@ def register_media(app, customer_required):
                 elif source.account_id == account.id and source.state == "active":
                     if action == "revoke":
                         source.state = "revoked"
-                    elif action == "settings":
-                        try:
-                            policy = Policy(quality=int(request.form["quality"]), max_side=int(request.form["max_side"]),
-                                            target_kb=int(request.form["target_kb"]), format=request.form["format"])
-                        except (ValueError, KeyError, MediaError):
-                            abort(400)
-                        source.policy = json.dumps(asdict(policy))
                     else:
                         abort(400)
                 else:
@@ -267,6 +312,18 @@ def register_media(app, customer_required):
             completed = totals(("acked",))
             remaining = totals(q.ACTIVE)
             history = db.scalars(select(q.MediaJob).where(q.MediaJob.source_id.in_(ids)).order_by(q.MediaJob.created.desc()).limit(50)).all()
+            debit = (CreditLedger.account_id == account.id, CreditLedger.entry_type == "media_optimization")
+            scoped = select(q.MediaJob.id).where(q.MediaJob.source_id.in_(ids))
+            spent = db.scalar(select(func.coalesce(func.sum(-CreditLedger.delta_credits), 0))
+                              .where(*debit, CreditLedger.reference.in_(scoped)))
+            charges = dict(db.execute(select(CreditLedger.reference, func.sum(-CreditLedger.delta_credits))
+                          .where(*debit, CreditLedger.reference.in_([j.id for j in history]))
+                          .group_by(CreditLedger.reference)).all())
+            # Unfiltered spend is from the ledger even if a historical source has been removed.
+            if not selected:
+                spent = db.scalar(select(func.coalesce(func.sum(-CreditLedger.delta_credits), 0)).where(*debit))
             return render_template("account_media.html", csrf=csrf, sources=sources, pending=pending,
                                    completed=completed, remaining=remaining, history=history,
-                                   selected=selected, policies={s.id: json.loads(s.policy) for s in sources})
+                                   selected=selected, spent=spent, charges=charges,
+                                   standard=cfg.standard(), preference=cfg.preference(db, account.id),
+                                   product_url=cfg.PRODUCT_URL)

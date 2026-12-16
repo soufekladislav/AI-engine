@@ -109,7 +109,7 @@ def _locked_account(db, account_id):
     # These functions are called immediately after an existing commit; no pending
     # caller changes must be dropped. Do not use this helper from an uncommitted job.
     db.rollback()
-    if engine.dialect.name == 'sqlite':
+    if db.get_bind().dialect.name == 'sqlite':
         # Acquires a SQLite write lock, unlike SELECT FOR UPDATE (not supported).
         db.execute(update(CustomerAccount).where(CustomerAccount.id == account_id)
                    .values(active=CustomerAccount.active))
