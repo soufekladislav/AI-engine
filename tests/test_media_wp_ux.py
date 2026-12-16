@@ -30,11 +30,11 @@ function wp_enqueue_style(...$args) { $GLOBALS['assets'][] = $args[0]; }
 require $argv[1];
 $GLOBALS['fixture'] = json_decode($argv[2], true);
 $GLOBALS['assets'] = [];
-\\Fresh_Media_Optimalizer\\Remote::enqueue_admin('index.php');
+\Fresh_Media_Optimalizer\Remote::enqueue_admin('index.php');
 if ($GLOBALS['assets']) throw new Exception('CSS leaked to unrelated admin page');
-\\Fresh_Media_Optimalizer\\Remote::enqueue_admin('media_page_fresh-media-optimalizer');
+\Fresh_Media_Optimalizer\Remote::enqueue_admin('media_page_fresh-media-optimalizer');
 if ($GLOBALS['assets'] !== ['fmo-remote-poppins','fmo-remote-admin']) throw new Exception('missing scoped styles');
-\\Fresh_Media_Optimalizer\\Remote::page();
+\Fresh_Media_Optimalizer\Remote::page();
 '''
 
 class WordPressUX(unittest.TestCase):
