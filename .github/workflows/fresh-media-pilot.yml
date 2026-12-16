@@ -5,6 +5,7 @@ on:
       - 'app/media_*'
       - 'tests/test_media_*'
       - 'wordpress/fresh-media-optimalizer/**'
+      - 'download/fresh-media/**'
       - 'scripts/fresh_media*'
       - 'scripts/package-fresh-media.py'
       - 'app/templates/account_media.html'
