@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a pilot ZIP and optional staging update.json; never publish automatically."""
+"""Build a ZIP and manifest.json; never publish automatically."""
 import argparse
 import hashlib
 import json
@@ -31,17 +31,17 @@ def main():
     with zipfile.ZipFile(package) as z:
         assert z.testzip() is None
         assert "fresh-media-optimalizer/fresh-media-optimalizer.php" in z.namelist()
-    manifest = {"version": version, "sha256": hashlib.sha256(package.read_bytes()).hexdigest(),
+    manifest = {"slug": "fresh-media-optimalizer", "version": version, "sha256": hashlib.sha256(package.read_bytes()).hexdigest(),
                 "requires": "6.2", "requires_php": "7.4",
                 "homepage": "https://freshcrackers.cz/nase-pluginy/fresh-media-optimalizer/",
                 "description": "Pilot AI Engine; ruční vzorek, žádná lokální komprese.",
                 "changelog": "Testovací sestavení – pouze pro izolované pilotní weby."}
     if args.package_url:
         manifest["package"] = args.package_url
-        name = "update.json"
+        name = "manifest.json"
     else:
         # Deliberately non-publishable: the existing updater rejects this manifest.
-        name = "manifest-pilot.json"
+        name = "manifest.json"
     (args.output / name).write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
     print(package, manifest["sha256"])
 
