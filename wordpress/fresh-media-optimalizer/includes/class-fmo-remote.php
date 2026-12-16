@@ -17,6 +17,7 @@ class Remote {
 
     public static function boot() {
         add_action('admin_menu', [__CLASS__, 'menu']);
+        add_action('admin_enqueue_scripts', [__CLASS__, 'enqueue_admin']);
         add_action('template_redirect',[Migration::class,'redirect'],0);
         add_filter('bulk_actions-upload',static function($actions) {
             $actions['fmo_optimize']='Fresh Media – optimalizovat vybrané';
@@ -561,86 +562,115 @@ class Remote {
         }
     }
 
+    /** Page-scoped assets; Fresh Core remains optional. */
+    public static function enqueue_admin($hook) {
+        if ($hook !== 'media_page_fresh-media-optimalizer') return;
+        wp_enqueue_style('fmo-remote-poppins', 'https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap', [], null);
+        wp_enqueue_style('fmo-remote-admin', FMO_PLUGIN_URL.'assets/remote-admin.css', ['fmo-remote-poppins'], FMO_VERSION);
+    }
+
+    private static function connection_label($state) {
+        return ['active'=>'Připojeno','pending'=>'Čeká na potvrzení','revoked'=>'Odpojeno','rejected'=>'Odmítnuto','unknown'=>'Neznámý stav'][$state] ?? ($state ?: 'Nepřipojeno');
+    }
+
     public static function page() {
         if (!current_user_can('manage_options')) return;
         $c=get_option(self::CONNECTION,[]); $j=get_option(self::JOB,[]); $batch=get_option(self::BATCH,[]);
         $notice=get_transient('fmo_remote_notice_'.get_current_user_id());
         delete_transient('fmo_remote_notice_'.get_current_user_id());
-        echo '<div class="wrap"><h1>Fresh Media</h1>';
-        echo '<p><a href="https://aiengine.freshcrackers.cz/account/media" target="_blank" rel="noopener">AI Engine – optimalizace obrázků a spotřeba</a></p>';
-        echo '<p>Optimalizace probíhá v AI Engine. 1 kredit za každý platně přijatý obrázek, bez ohledu na výsledek; opakovaný přenos stejné úlohy se neúčtuje.</p>';
-        echo '<p>Testovací verze: nejprve ověř jednotlivou zálohovanou přílohu. Při změně formátu se ověřuje i původní URL. Stávající náhledy zůstávají zatím beze změny. Přesměrování původních URL je závislé na aktivním pluginu. Hromadnou konverzi lze spustit až po ověření jednoho převodu formátu na tomto webu.</p>';
-        if ($notice) echo '<p>'.esc_html($notice).'</p>';
+        $active=($c['state'] ?? '')==='active';
+        echo '<div class="wrap fmo-remote"><header class="fmo-heading"><div><h1>'.(class_exists('\\Fresh_Core_Console')?'Přehled optimalizace obrázků':'Fresh Media – přehled optimalizace obrázků').'</h1><p>Centrální zpracování obrázků v AI Engine</p></div><a class="button" href="https://aiengine.freshcrackers.cz/account/media" target="_blank" rel="noopener noreferrer">Otevřít AI Engine ↗</a></header>';
+        if ($notice) echo '<div class="fmo-message" role="status">'.esc_html($notice).'</div>';
+        echo '<div class="fmo-summary"><div class="fmo-card"><span>Připojení</span><strong>'.esc_html(self::connection_label($c['state'] ?? '')).'</strong></div>';
+        echo '<div class="fmo-card"><span>Aktuální úloha</span><strong>'.esc_html($j ? ($j['state'] ?? 'Neznámý stav') : 'Žádná').'</strong></div>';
+        echo '<div class="fmo-card"><span>Dávka</span><strong>'.esc_html($batch ? ($batch['index'].' / '.count($batch['ids'])) : 'Žádná').'</strong></div></div>';
+        echo '<section class="fmo-pilot"><h2>Pilotní režim</h2><p>1 kredit za každý platně přijatý obrázek, bez ohledu na výsledek; opakovaný přenos stejné úlohy se neúčtuje.</p><details><summary>Podmínky bezpečného testování</summary><p>Nejprve ověř jednotlivou zálohovanou přílohu. Při změně formátu se ověřuje i původní URL. Stávající náhledy zůstávají zatím beze změny. Přesměrování původních URL je závislé na aktivním pluginu. Hromadnou konverzi lze spustit až po ověření jednoho převodu formátu na tomto webu.</p></details></section>';
+
+        echo '<section class="fmo-card"><h2>Připojení k AI Engine</h2>';
         if (!$c) {
+            echo '<p>Připoj tento web k účtu AI Engine. Žádost potvrdíš v uživatelském účtu.</p>';
             self::form_start();
-            echo '<label>E-mail účtu AI Engine <input type="email" name="email" required></label> <button class="button button-primary" name="operation" value="pair">Připojit</button></form>';
+            echo '<div class="fmo-actions"><label>E-mail účtu AI Engine <input type="email" name="email" required></label> <button class="button button-primary" name="operation" value="pair">Připojit</button></div></form>';
         } else {
-            echo '<p>Stav: '.esc_html($c['state'] ?? '').' · Kód: '.esc_html($c['code'] ?? '').'</p>';
+            echo '<p>Stav: <strong>'.esc_html(self::connection_label($c['state'] ?? '')).'</strong>';
+            if (($c['state'] ?? '')==='pending') echo ' · Ověřovací kód: <strong>'.esc_html($c['code'] ?? '').'</strong>';
+            echo '</p>';
             self::form_start();
-            echo '<button class="button" name="operation" value="status">Ověřit připojení</button> ';
-            if (!$j && !$batch) echo '<button class="button" name="operation" value="disconnect">Zapomenout lokální připojení</button> (token odvolej také v AI Engine)';
-            echo '</form>';
+            echo '<div class="fmo-actions"><button class="button" name="operation" value="status">Ověřit připojení</button> ';
+            if (!$j && !$batch) echo '<button class="button" name="operation" value="disconnect">Zapomenout lokální připojení</button><small>Token odvolej také v AI Engine.</small>';
+            echo '</div></form>';
         }
-        if (($c['state'] ?? '')==='active') {
+        echo '</section>';
+
+        if ($active) {
             $cache=get_option(self::STANDARD,[]);
-            echo '<h2>Doporučený standard</h2>';
+            echo '<section class="fmo-card"><h2>Doporučený standard</h2>';
             if (!empty($cache['standard'])) {
                 $s=$cache['standard'];
-                echo '<p>'.esc_html($s['format'].' · max. šířka '.$s['max_width'].' px · kvalita '.$s['quality'].' · cíl '.$s['target_kb'].' KiB · průhlednost '.$s['alpha_format'].' · neprůhledné PNG '.$s['png_format']).'</p>';
+                echo '<dl class="fmo-standard">';
+                foreach (['format'=>'Formát','max_width'=>'Max. šířka','quality'=>'Kvalita','target_kb'=>'Cílová velikost (KiB)','alpha_format'=>'Průhlednost','png_format'=>'Neprůhledné PNG'] as $key=>$label) {
+                    echo '<div><dt>'.esc_html($label).'</dt><dd>'.esc_html((string)($s[$key] ?? '—')).'</dd></div>';
+                }
+                echo '</dl>';
             } else echo '<p>Standard ještě nebyl načten.</p>';
             self::form_start();
-            echo '<button class="button" name="operation" value="sync">Obnovit standard</button></form>';
-            echo '<details><summary>Výjimky tohoto webu</summary>';
+            echo '<div class="fmo-actions"><button class="button" name="operation" value="sync">Obnovit standard</button></div></form>';
+            echo '<details class="fmo-details"><summary>Výjimky tohoto webu</summary>';
             self::form_start();
+            echo '<div class="fmo-fields">';
             self::fields('site_',get_option(self::OVERRIDES,[]));
-            echo '<button class="button" name="operation" value="settings">Uložit výjimky</button></form></details>';
+            echo '</div><button class="button" name="operation" value="settings">Uložit výjimky</button></form></details></section>';
         }
-        if (($c['state'] ?? '')==='active' && !$j && !$batch) {
-            echo '<h2>Optimalizace obrázků</h2><p>Vyber obrázky hromadnou akcí v knihovně médií (seznam), nebo zadej až 50 ID.</p>';
+
+        if ($active && !$j && !$batch) {
+            echo '<section class="fmo-card"><h2>Optimalizace obrázků</h2><p>Vyber obrázky hromadnou akcí v knihovně médií (seznam), nebo zadej až 50 ID.</p><div class="fmo-actions"><a class="button" href="'.esc_url(admin_url('upload.php?mode=list')).'">Knihovna médií</a></div>';
             $ids=sanitize_text_field(wp_unslash($_GET['fmo_ids'] ?? ''));
             if (!empty($_GET['fmo_truncated'])) echo '<p>Výběr byl omezen na prvních 50 příloh.</p>';
             self::form_start();
-            echo '<p><label>ID příloh <input type="text" name="attachment_ids" value="'.esc_attr($ids).'" required></label></p>';
-            echo '<p><label>Režim <select name="mode"><option value="convert">Optimalizace podle pravidel včetně konverze</option><option value="same">Zachovat URL, formát a rozměry</option><option value="preview">Stažitelný náhled bez výměny (jedna příloha)</option></select></label></p>';
-            echo '<details><summary>Výjimky pouze pro tento výběr</summary>';
+            echo '<div class="fmo-fields"><p><label>ID příloh <input type="text" name="attachment_ids" value="'.esc_attr($ids).'" required></label></p>';
+            echo '<p><label>Režim <select name="mode"><option value="convert">Optimalizace podle pravidel včetně konverze</option><option value="same">Zachovat URL, formát a rozměry</option><option value="preview">Stažitelný náhled bez výměny (jedna příloha)</option></select></label></p></div>';
+            echo '<details class="fmo-details"><summary>Výjimky pouze pro tento výběr</summary><div class="fmo-fields">';
             self::fields('job_');
-            echo '</details>';
-            echo '<p><label><input type="checkbox" name="force" value="1"> Záměrně znovu optimalizovat již optimalizované obrázky</label></p>';
+            echo '</div></details>';
+            echo '<div class="fmo-checks"><p><label><input type="checkbox" name="force" value="1"> Záměrně znovu optimalizovat již optimalizované obrázky</label></p>';
             echo '<p><label><input type="checkbox" name="accept_charge" value="1" required> Souhlasím s účtováním 1 kreditu za přijetí každého obrázku do fronty.</label></p>';
-            echo '<p><label><input type="checkbox" name="auto_apply" value="1"> U dávky po ověření výsledků automaticky vyměnit soubory (nejprve otestuj jeden).</label></p>';
-            echo '<button class="button button-primary" name="operation" value="prepare">Zařadit k optimalizaci</button></form>';
+            echo '<p><label><input type="checkbox" name="auto_apply" value="1"> U dávky po ověření výsledků automaticky vyměnit soubory (nejprve otestuj jeden).</label></p></div>';
+            echo '<button class="button button-primary" name="operation" value="prepare">Zařadit k optimalizaci</button></form></section>';
         }
+
         if ($batch) {
-            echo '<h2>Dávka</h2><p>Uzavřeno '.esc_html($batch['index'].' / '.count($batch['ids'])).' · '.(!empty($batch['paused'])?'Pozastaveno':'Aktivní').'</p>';
-            if ($batch['results']) {
-                echo '<ul>';
-                foreach ($batch['results'] as $r) echo '<li>#'.esc_html($r['id']).' · '.esc_html($r['state'].' '.($r['reason'] ?? '')).'</li>';
-                echo '</ul>';
+            echo '<section class="fmo-card"><h2>Dávka</h2><p>Uzavřeno '.esc_html($batch['index'].' / '.count($batch['ids'])).' · '.(!empty($batch['paused'])?'Pozastaveno':'Aktivní').'</p>';
+            if (!empty($batch['results'])) {
+                echo '<div class="fmo-table-wrap"><table class="widefat striped"><thead><tr><th>Příloha</th><th>Výsledek</th></tr></thead><tbody>';
+                foreach ($batch['results'] as $r) echo '<tr><td>#'.esc_html($r['id']).'</td><td>'.esc_html($r['state'].' '.($r['reason'] ?? '')).'</td></tr>';
+                echo '</tbody></table></div>';
             }
             self::form_start();
+            echo '<div class="fmo-actions">';
             if (!empty($batch['paused'])) echo '<button class="button" name="operation" value="resume_batch">Pokračovat v dávce</button> ';
             elseif ($batch['index']<count($batch['ids'])) echo '<button class="button" name="operation" value="stop_batch">Pozastavit dávku</button> ';
             if (!$j) echo '<button class="button" name="operation" value="close_batch">Ukončit dávku</button> ';
-            echo '</form>';
+            echo '</div></form></section>';
         }
+
         if ($j) {
-            echo '<h2>Úloha</h2><p>ID přílohy: '.esc_html($j['attachment_id']).' · Stav: '.esc_html($j['state']).'</p>';
-            if (!empty($j['result']['after_bytes'])) echo '<p>Původní velikost: '.esc_html(size_format($j['bytes'])).' · Výsledek: '.esc_html(size_format($j['result']['after_bytes'])).'</p>';
+            echo '<section class="fmo-card"><h2>Úloha</h2><p>ID přílohy: <strong>'.esc_html($j['attachment_id']).'</strong> · Stav: <strong>'.esc_html($j['state']).'</strong></p>';
+            if (!empty($j['result']['after_bytes'])) echo '<div class="fmo-summary"><div class="fmo-card"><span>Původní velikost</span><strong>'.esc_html(size_format($j['bytes'])).'</strong></div><div class="fmo-card"><span>Výsledek</span><strong>'.esc_html(size_format($j['result']['after_bytes'])).'</strong></div></div>';
             if (!empty($j['result']['width'])) echo '<p>Výstup: '.esc_html($j['result']['width'].' × '.$j['result']['height'].' · '.$j['result']['mime']).'</p>';
             $error=get_option('fmo_remote_last_error','');
-            if ($error) echo '<p>'.esc_html($error).'</p>';
-            self::form_start();
-            echo '<button class="button" name="operation" value="poll">Aktualizovat stav</button> ';
+            if ($error) echo '<p class="fmo-message" role="alert">'.esc_html($error).'</p>';
             $preview=!empty($j['preview']) || ($j['mode'] ?? '')==='preview';
+            if ($preview) echo '<p>Náhled konverze – originál se nemění. Nezapočítává se jako skutečná úspora.</p>';
+            self::form_start();
+            echo '<div class="fmo-actions"><button class="button" name="operation" value="poll">Aktualizovat stav</button> ';
             if ($preview) {
-                echo '<p>Náhled konverze – originál se nemění. Nezapočítává se jako skutečná úspora.</p>';
                 if ($j['state']==='ready') echo '<button class="button button-primary" name="operation" value="download_preview">Stáhnout náhled</button> ';
             } elseif ($j['state']==='ready') echo '<button class="button button-primary" name="operation" value="apply">Potvrdit nahrazení souboru</button> ';
             if (in_array($j['state'],self::TERMINAL,true) || ($preview && $j['state']==='ready'))
                 echo '<button class="button" name="operation" value="clear">Uzavřít úlohu</button>';
             elseif (!empty($j['id']) && empty($j['migration']) && $j['state']!=='processing')
                 echo '<button class="button" name="operation" value="cancel">Zrušit úlohu (bez vrácení kreditu)</button>';
-            echo '</form>';
+            echo '</div></form></section>';
         }
         echo '</div>';
     }
