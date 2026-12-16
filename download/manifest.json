@@ -1,9 +1,9 @@
 {
-  "version": "0.8.21",
+  "version": "0.8.22",
   "archive": "fresh-ai-engine.zip",
-  "sha256": "63ecdfab07c38dfb6b6d78157332f09b65f01b27e3e30f36ab55c82cd761ed01",
+  "sha256": "731de35e8cb64a716b7e09f258022894151608f1fb9fa1d11147b1121f151fd5",
   "kind": "source-overlay",
-  "source_commit": "73b5b129b6b8c889c2b1789cf8bd0785b1d40532",
+  "source_commit": "6d0ed248dde92f57ad892bcc8e480bd3989d0fe1",
   "files": [
     "flask_app.py",
     "app/promo_credits.py",
@@ -49,6 +49,21 @@
     "app/templates/base.html",
     "app/static/fresh-feedback.js",
     "app/static/fresh-feedback.css",
-    "app/static/fresh-feedback-page.css"
+    "app/static/fresh-feedback-page.css",
+    "app/media_api.py",
+    "app/media_queue.py",
+    "app/media_config.py",
+    "app/media_optimizer.py",
+    "scripts/fresh_media_worker.py",
+    "app/templates/account_media.html",
+    "app/customer_ux.py",
+    "app/templates/account_settings.html",
+    "app/templates/account_login.html",
+    "app/static/customer-ux.css",
+    "app/static/library/fresh-design/v1/tokens.css",
+    "requirements.txt",
+    "docs-fresh-media-pilot.md",
+    "docs-fresh-media-workflow.md",
+    "docs-account-ux-47.md"
   ]
 }
