@@ -1,10 +1,10 @@
 {
-  "version": "2.1.0-beta.1",
+  "version": "2.1.0-beta.2",
   "status": "pilot-only-not-publishable",
-  "source_commit": "b282c1b67fcec5e4eee27005a1048d6ff4e8a95a",
-  "git_blob": "432ef0c82adb491857aaa0131bb017a4b43bcbb6",
-  "bytes": 82447,
+  "source_commit": "9ff8e2f11a40196435b477f9efbacad0f06ba601",
+  "git_blob": "323b6cb8fa21875111064cb38c6657de2538ecc3",
+  "bytes": 87516,
   "requires": "6.2",
   "requires_php": "7.4",
-  "description": "Install-only pilot; no package URL, not a production updater manifest."
+  "description": "Install-only conversion preview; no package URL, not a production updater manifest."
 }
