@@ -1,0 +1,38 @@
+{% extends 'account_base.html' %}
+{% block title %}Optimalizace obrázků · Fresh AI Engine{% endblock %}
+{% block content %}
+<h1>Optimalizace obrázků</h1>
+{% if disabled %}
+<p>Fresh Media je připravováno pro pilotní provoz. Služba zatím není aktivní.</p>
+{% else %}
+<p>Pilotní provoz bez komerčního účtování. WordPress zachovává formát a rozměry souborů.</p>
+<h2>Výsledky potvrzené zdrojem</h2>
+<form method="get"><label>Zdroj <select name="source"><option value="">Všechny</option>{% for s in sources %}<option value="{{ s.id }}" {% if s.id == selected %}selected{% endif %}>{{ s.name }}</option>{% endfor %}</select></label><button>Filtrovat</button></form>
+<p>Dokončeno: {{ completed[0] }} · Původní kapacita: {{ '%.2f'|format(completed[1]/1048576) }} MB · Aktuální kapacita: {{ '%.2f'|format(completed[2]/1048576) }} MB · Úspora: {{ '%.2f'|format((completed[1]-completed[2])/1048576) }} MB</p>
+<p>Čekající úlohy: {{ remaining[0] }} · Vstupní kapacita čekajících úloh: {{ '%.2f'|format(remaining[1]/1048576) }} MB. Nejde o inventuru celé knihovny.</p>
+<h2>Žádosti o připojení</h2>
+{% for s in pending %}
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="source_id" value="{{ s.id }}">
+<p>{{ s.name }} ({{ s.kind }}) · ověřovací kód {{ s.id[:8] }}. Porovnejte kód se zdrojem před potvrzením.</p>
+<button name="action" value="approve">Potvrdit</button><button name="action" value="reject">Odmítnout</button></form>
+{% else %}<p>Žádné čekající žádosti.</p>{% endfor %}
+<h2>Zdroje a nastavení</h2>
+{% for s in sources %}
+<section><h3>{{ s.name }} · {{ s.state }}</h3>
+{% if s.state == 'active' %}
+{% set p = policies[s.id] %}
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="source_id" value="{{ s.id }}">
+<label>Kvalita <input name="quality" type="number" min="50" max="100" value="{{ p.quality }}" required></label>
+<label>Max. strana <select name="max_side">{% for v in [0,1280,1920,2560] %}<option value="{{ v }}" {% if p.max_side == v %}selected{% endif %}>{{ v or 'Původní' }}</option>{% endfor %}</select></label>
+<label>Cílové kB <select name="target_kb">{% for v in [0,150,250,500] %}<option value="{{ v }}" {% if p.target_kb == v %}selected{% endif %}>{{ v or 'Bez cíle' }}</option>{% endfor %}</select></label>
+<label>Formát <select name="format">{% for v in ['auto','original','JPEG','WEBP'] %}<option {% if p.format == v %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
+<button name="action" value="settings">Uložit</button><button name="action" value="revoke" formnovalidate>Odpojit zdroj</button></form>
+{% if s.kind == 'wordpress' %}<p>V pilotu má WordPress přednostně zachovaný formát a rozměry kvůli existujícím URL a metadatům.</p>{% endif %}
+{% endif %}</section>
+{% endfor %}
+<h2>Posledních 50 úloh</h2>
+<table><thead><tr><th>Zdroj</th><th>Stav</th><th>Vstup</th><th>Výstup</th><th>Formát</th></tr></thead><tbody>
+{% for j in history %}<tr><td>{{ j.source_id[:8] }}</td><td>{{ j.state }} {{ j.reason }}</td><td>{{ j.before_bytes }} B</td><td>{{ j.after_bytes }} B</td><td>{{ j.input_mime }} → {{ j.mime }}</td></tr>{% endfor %}
+</tbody></table>
+{% endif %}
+{% endblock %}
