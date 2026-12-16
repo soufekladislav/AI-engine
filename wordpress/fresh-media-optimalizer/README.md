@@ -50,3 +50,11 @@ Výstupní JPEG může být kvalitativně odlišný, proces je ztrátový a pře
 - Automated uploads are gated on approved JPEG quality, independently of the checkbox, and will only run once quality has been reviewed and approved.
 - JPEG only, PNG unchanged, no WebP conversion. Does not solve unmatched uploads size.
 - IMPORTANT: on update, visit the plugin and run `Otestovat vzorek` again before approving.
+
+## 2.1.0-beta.5 – zákaznické UX / Fresh Core Console
+
+- Přehled pilotu, připojení, standardu, úlohy a dávky v samostatných kartách.
+- Fresh Core Console: skutečný odkaz upload.php?page=fresh-media-optimalizer; odstraněna nefunkční záložka nastavení. Core není povinný pro běh pluginu. Společnou kontextovou hlavičku vykresluje Core.
+- Lokální CSS jen na stránce pluginu; Poppins a typografie Fresh Library.
+- Žádná změna zpracování obrázků, API, ledgeru, párování, dávky nebo bezpečnostních pojistek. Zůstává pilotní režim.
+- ZIP a manifest v této vývojové větvi jsou pouze kandidát k přejímce; nepublikovat automaticky.

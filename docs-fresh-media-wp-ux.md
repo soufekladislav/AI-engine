@@ -1,0 +1,5 @@
+# Fresh Media 2.1.0-beta.5 — WP UX (draft)
+
+Refs #42 and #47. WordPress client uses the existing Fresh Core Console discovery contract. The administration route is upload.php?page=fresh-media-optimalizer, not admin.php; the former settings tab had no matching view and is removed. Core owns the shared header and dashboard back link; the plugin remains usable standalone. Only page-scoped CSS and presentation are changed. Poppins and 14/13/12px typography match Fresh Core and Fresh Typography. No calls to the Engine on rendering the page, no change to queue, migration, billing, permissions or nonce workflow. Pilot warnings and consent remain.
+
+Acceptance: PHP lint, isolated UI smoke test and exact source/ZIP/manifest/hash checks; then real WP admin with Core active and inactive, verify dashboard link, bulk media selection, connection, status, settings, pilot preview and replacement, and mobile layout. Public updater package not published by this PR. Keep #42 open until real media acceptance.

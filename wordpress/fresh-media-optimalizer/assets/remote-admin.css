@@ -1,0 +1,33 @@
+/* Scoped Fresh Media adapter; Fresh Core owns the shared contextual header. */
+.fmo-remote{--fmo-ink:#111713;--fmo-muted:#65746a;--fmo-line:#dce6d5;--fmo-primary:#9ec415;max-width:1180px;color:var(--fmo-ink);font-family:Poppins,system-ui,sans-serif;font-size:14px;line-height:1.55}
+.fmo-remote *{box-sizing:border-box}
+.fmo-remote .fmo-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap;margin:8px 0 18px}
+.fmo-remote h1{font-size:clamp(23px,3vw,30px);line-height:1.25;font-weight:650;margin:0 0 5px;padding:0}
+.fmo-remote h2{font-size:16px;font-weight:600;margin:0 0 10px}
+.fmo-remote p{font-size:14px;line-height:1.55;margin:6px 0 12px;color:var(--fmo-muted);overflow-wrap:anywhere}
+.fmo-remote .fmo-card,.fmo-remote .fmo-pilot{min-width:0;background:#fff;border:1px solid var(--fmo-line);border-radius:8px;padding:18px;margin:0 0 14px}
+.fmo-remote .fmo-pilot{border-left:4px solid var(--fmo-primary);background:#fafcf7}
+.fmo-remote .fmo-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:14px}
+.fmo-remote .fmo-summary .fmo-card{margin:0;padding:14px;display:grid;gap:6px}
+.fmo-remote .fmo-summary span,.fmo-remote small{font-size:12px;color:var(--fmo-muted)}
+.fmo-remote .fmo-summary strong{font-size:17px;font-weight:650;overflow-wrap:anywhere}
+.fmo-remote .fmo-message{padding:12px;border:1px solid var(--fmo-line);border-radius:8px;background:#f6faee;margin:0 0 14px;overflow-wrap:anywhere}
+.fmo-remote .fmo-actions{display:flex;flex-wrap:wrap;align-items:end;gap:8px;margin:10px 0}
+.fmo-remote .fmo-fields,.fmo-remote .fmo-standard{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0}
+.fmo-remote .fmo-fields p{margin:0}
+.fmo-remote label{display:grid;gap:5px;font-weight:500;font-size:13px;color:var(--fmo-ink)}
+.fmo-remote input:not([type=checkbox]),.fmo-remote select{font-family:inherit;font-size:14px;min-height:38px;min-width:0;width:100%;max-width:100%}
+.fmo-remote .fmo-checks label{display:flex;align-items:flex-start;gap:8px;font-weight:400}
+.fmo-remote .fmo-checks input{flex:0 0 auto;margin-top:3px;accent-color:var(--fmo-primary)}
+.fmo-remote .fmo-standard>div{background:#f8faf5;padding:10px;border-radius:8px;min-width:0}
+.fmo-remote .fmo-standard dt{font-size:12px;color:var(--fmo-muted)}
+.fmo-remote .fmo-standard dd{font-weight:600;margin:3px 0 0;overflow-wrap:anywhere}
+.fmo-remote summary{cursor:pointer;font-size:13px;font-weight:600;color:#31460f;padding:6px 0}
+.fmo-remote .fmo-details{border-top:1px solid var(--fmo-line);padding:10px 0;margin:10px 0}
+.fmo-remote .button{font-family:inherit;font-size:13px;white-space:normal;line-height:1.5;padding:7px 12px;min-height:36px;border-radius:8px}
+.fmo-remote .button-primary{background:var(--fmo-primary);border-color:#81a712;color:#17251a;font-weight:600}
+.fmo-remote .button-primary:hover{background:#b4d83f;border-color:#81a712;color:#17251a}
+.fmo-remote :focus-visible{outline:2px solid #769900;outline-offset:3px}
+.fmo-remote .fmo-table-wrap{overflow-x:auto;max-width:100%}
+.fmo-remote .fmo-table-wrap table{min-width:360px}
+@media(max-width:782px){.fmo-remote .fmo-summary,.fmo-remote .fmo-fields,.fmo-remote .fmo-standard{grid-template-columns:1fr}.fmo-remote input:not([type=checkbox]),.fmo-remote select{font-size:16px}.fmo-remote .fmo-card,.fmo-remote .fmo-pilot{padding:14px}.fmo-remote .fmo-actions>*{max-width:100%}}
