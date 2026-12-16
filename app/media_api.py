@@ -3,10 +3,11 @@ from dataclasses import asdict
 import json
 import re
 import secrets
+from datetime import datetime, timezone
 from flask import abort, jsonify, redirect, render_template, request, session, Response
 from sqlalchemy import select, func
 from app.db import SessionLocal
-from app.models import CustomerAccount, CreditLedger
+from app.models import CustomerAccount, CreditLedger, RuntimeSetting
 from app.cost_accounting import _locked_account, _balance
 from app import media_config as cfg
 from app.media_optimizer import Policy, MediaError, MAX_BYTES, FORMATS
@@ -97,6 +98,42 @@ def register_media(app, customer_required):
             source = token_source(db)
             return jsonify(version=cfg.STANDARD_VERSION, standard=cfg.account_standard(db, source.account_id),
                            credits_per_image=cfg.CREDITS_PER_IMAGE)
+
+    @app.post("/v1/media/inventory")
+    def media_inventory():
+        data = json_body()
+        keys = {"total", "scanned", "local", "bytes", "eligible", "candidate_bytes",
+                "marked", "potential_bytes", "target"}
+        if set(data) not in (keys | {"complete"}, keys | {"complete", "run"}) or type(data["complete"]) is not bool:
+            abort(400)
+        if any(type(data[k]) is not int or not 0 <= data[k] <= 10**15 for k in keys):
+            abort(400)
+        if not (data["eligible"] + data["marked"] <= data["local"] <= data["scanned"] <= data["total"]
+                and data["potential_bytes"] <= data["candidate_bytes"] <= data["bytes"]
+                and (not data["complete"] or data["scanned"] == data["total"])):
+            abort(400)
+        run = data.get("run")
+        if "run" in data:
+            metrics = {"total", "scanned", "acked", "skipped", "failed", "saved_bytes", "current", "updated"}
+            if not isinstance(run, dict) or set(run) != metrics | {"state"} or run["state"] not in ("idle","running","paused","draining","complete"):
+                abort(400)
+            if any(type(run[k]) is not int or not 0 <= run[k] <= 10**15 for k in metrics):
+                abort(400)
+            if run["scanned"] != run["acked"] + run["skipped"] + run["failed"]:
+                abort(400)
+        with q.lock("state.lock"), SessionLocal() as db:
+            source = token_source(db)
+            if source.kind != "wordpress":
+                abort(403)
+            key = "fresh_media_inventory:" + source.id
+            row = db.get(RuntimeSetting, key)
+            data["received"] = q.now()
+            if row:
+                row.value = json.dumps(data)
+            else:
+                db.add(RuntimeSetting(key=key, value=json.dumps(data)))
+            db.commit()
+            return jsonify(ok=True)
 
     @app.post("/v1/media/jobs")
     def media_submit():
@@ -328,6 +365,16 @@ def register_media(app, customer_required):
                 return db.execute(select(func.count(q.MediaJob.id), func.coalesce(func.sum(q.MediaJob.before_bytes), 0),
                                          func.coalesce(func.sum(q.MediaJob.after_bytes), 0))
                                   .where(q.MediaJob.source_id.in_(ids), q.MediaJob.state.in_(states))).one()
+            inventory = {}
+            inventory_keys = ["fresh_media_inventory:" + source_id for source_id in ids]
+            if inventory_keys:
+                rows = db.scalars(select(RuntimeSetting).where(RuntimeSetting.key.in_(inventory_keys))).all()
+                inventory = {row.key.split(":", 1)[1]: json.loads(row.value) for row in rows}
+                for item in inventory.values():
+                    item["received_label"] = datetime.fromtimestamp(item["received"], timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+                    item["stale"] = q.now() - item["received"] > 600
+            counts = dict(db.execute(select(q.MediaJob.state, func.count(q.MediaJob.id))
+                         .where(q.MediaJob.source_id.in_(ids)).group_by(q.MediaJob.state)).all())
             completed = totals(("acked",))
             remaining = totals(q.ACTIVE)
             history = db.scalars(select(q.MediaJob).where(q.MediaJob.source_id.in_(ids)).order_by(q.MediaJob.created.desc()).limit(50)).all()
@@ -344,5 +391,8 @@ def register_media(app, customer_required):
             return render_template("account_media.html", csrf=csrf, sources=sources, pending=pending,
                                    completed=completed, remaining=remaining, history=history,
                                    selected=selected, spent=spent, charges=charges,
+                                   inventory=inventory, counts=counts,
+                                   worker_status=q.media_worker_status(db),
+                                   live=bool(remaining[0] or any(not i['complete'] or i.get('run',{}).get('state') in ('running','draining') for i in inventory.values())),
                                    standard=cfg.standard(), preference=cfg.preference(db, account.id),
                                    product_url=cfg.product_url())

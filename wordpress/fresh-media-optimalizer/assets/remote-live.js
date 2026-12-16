@@ -1,0 +1,1 @@
+(function(){let dirty=false;const root=document.querySelector('.fmo-remote');if(!root||!root.querySelector('[data-fmo-poll="1"]'))return;root.addEventListener('input',()=>dirty=true);root.addEventListener('submit',()=>dirty=true);setInterval(()=>{if(!dirty&&!document.hidden&&!root.contains(document.activeElement))location.reload();},30000);})();

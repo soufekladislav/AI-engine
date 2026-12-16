@@ -1,11 +1,11 @@
 {
   "slug": "fresh-media-optimalizer",
-  "version": "2.1.0-beta.5",
+  "version": "2.1.0-beta.7",
   "package": "https://www.freshcrackers.cz/wp-content/uploads/fresh-crackers/fresh-media-optimalizer/fresh-media-optimalizer.zip",
-  "sha256": "417b0b564bc54911e8158aaec66f78f1e949e7b132d6591a85ddaf8793340e24",
+  "sha256": "6d0dc111729af76db1d96307f617a951ee07fbb537b2a49826fe71ada55a56e3",
   "requires": "6.2",
   "requires_php": "7.4",
   "homepage": "https://freshcrackers.cz/nase-pluginy/fresh-media-optimalizer/",
   "description": "Fresh Media – centrální optimalizace obrázků (beta).",
-  "changelog": "2.1.0-beta.5 – Fresh Core Console a přehlednější pilotní rozhraní. Optimalizační logika beze změny."
+  "changelog": "Automatická pilotní fronta knihovny, Start/Pozastavit/Reset, živý stav, ruční kontrola updateru."
 }

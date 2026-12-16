@@ -13,7 +13,7 @@ from sqlalchemy import String, Integer, Text, ForeignKey, UniqueConstraint, sele
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base, SessionLocal
-from app.models import CustomerAccount
+from app.models import CustomerAccount, RuntimeSetting
 from app.accounts import admin_suspended, is_verified
 from app.media_optimizer import Policy, optimize, MediaError, MAX_BYTES
 
@@ -197,14 +197,55 @@ def cleanup(db):
             pass
 
 
-def worker_once():
+def media_worker_status(db):
+    row = db.get(RuntimeSetting, "fresh_media_worker_state")
+    return row.value if row else "unknown"
+
+
+def record_worker_status(db, value):
+    row = db.get(RuntimeSetting, "fresh_media_worker_state")
+    if row and row.value == value:
+        return
+    if row:
+        row.value = value
+    else:
+        db.add(RuntimeSetting(key="fresh_media_worker_state", value=value))
+    db.commit()
+
+
+def capacity_ok():
+    # Host-wide signals are a conservative guard, NOT an EXON account quota.
+    try:
+        limit = float(os.environ.get("FRESH_MEDIA_MAX_LOAD_PER_CPU", "1.0"))
+        minimum = int(os.environ.get("FRESH_MEDIA_MIN_AVAILABLE_MIB", "512"))
+        if limit > 0 and os.getloadavg()[0] / max(1, os.cpu_count() or 1) >= limit:
+            return False
+        if minimum > 0:
+            with open("/proc/meminfo", encoding="ascii") as info:
+                available = next(int(line.split()[1]) for line in info if line.startswith("MemAvailable:"))
+            if available < minimum * 1024:
+                return False
+        return shutil.disk_usage(spool()).free >= 256 * 1024 * 1024
+    except (OSError, ValueError, StopIteration):
+        return False
+
+
+def worker_once(*, grant_only=False):
     """Run at most one transform, or grant one upload slot, then exit."""
     with lock("worker.lock"):
         with lock("state.lock"), SessionLocal() as db:
             cleanup(db)
             if not enabled():
                 return "disabled"
+            work = db.scalar(select(MediaJob.id).where(MediaJob.state.in_(("queued","uploaded"))).limit(1))
+            if work and not capacity_ok():
+                record_worker_status(db, "throttled")
+                return "throttled"
+            if work:
+                record_worker_status(db, "available")
             job = db.scalar(select(MediaJob).where(MediaJob.state == "uploaded").order_by(MediaJob.updated).limit(1))
+            if job is not None and grant_only:
+                return "waiting"
             if job is None:
                 inflight = db.scalar(select(func.count()).select_from(MediaJob).where(MediaJob.state.in_(("awaiting_upload", "uploaded", "processing"))))
                 ready = db.scalar(select(func.count()).select_from(MediaJob).where(MediaJob.state == "ready"))
