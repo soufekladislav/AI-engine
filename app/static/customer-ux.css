@@ -1,0 +1,44 @@
+/* Fresh Design 1.0.0 / Typography 1.2.0; scoped AI Engine account adapter.
+ * Reference Fresh Chat static/account.css, not a copy of the entire Chat stylesheet.
+ */
+body.customer-shell{--bg:#fafcf7;--panel:#fff;--ink:var(--fc-color-ink);--muted:#647062;--line:#dfe6d7;--dark:#17251a;--green:var(--fc-color-primary);--pink:var(--fc-color-secondary);--shadow:none;display:grid;grid-template-columns:235px minmax(0,1fr);font-family:var(--fc-font-family);font-size:var(--fc-type-base);line-height:var(--fc-line-height);min-height:100vh;min-height:100dvh}
+.customer-shell #app-sidebar{display:flex!important;flex-direction:column;gap:12px;min-height:0;height:100vh;height:100dvh;padding:16px 12px;background:linear-gradient(155deg,#24351e,#17251a 65%);border-right:0;overflow:hidden}
+.customer-shell .brand.brand-stacked{flex:0 0 auto;margin:4px 8px 8px}
+.customer-shell .brand small{font-size:var(--fc-type-meta);color:#c3d0ba;overflow-wrap:anywhere}
+.customer-shell .account-work-nav{display:grid;align-content:start;flex:1 1 auto;min-height:0;overflow:auto;gap:5px}
+.customer-shell #app-sidebar a:not(.brand){display:block;color:#f4f7ed;font-size:var(--fc-type-ui);padding:10px 11px;border-radius:var(--fc-radius-card);overflow-wrap:anywhere;text-decoration:none}
+.customer-shell #app-sidebar a:not(.brand):hover,.customer-shell #app-sidebar a[aria-current=page]{background:#35462e}
+.customer-shell #app-sidebar a[aria-current=page]{box-shadow:inset 3px 0 var(--green);font-weight:600;color:#e2f5b5}
+.customer-shell .account-nav-footer{flex:0 0 auto;max-height:55%;overflow:auto;border-top:1px solid #46563b;padding-top:8px;display:grid;gap:5px}
+.customer-shell .account-nav-footer small{display:block;color:#c3d0ba;font-size:var(--fc-type-meta);overflow-wrap:anywhere}
+.customer-shell .account-credit-link{background:#263b21}
+.customer-shell .account-credit-link strong{display:block;font-size:20px;line-height:1.35;color:#e2f5b5;font-variant-numeric:tabular-nums}
+.customer-shell .nav-logout{font-family:inherit;font-size:var(--fc-type-ui);color:#e2f5b5;justify-content:flex-start}
+.customer-shell #account-main{min-width:0;background:#fff;border-top:4px solid var(--green);padding:24px clamp(18px,4vw,48px) 90px}
+.customer-shell #account-main h1{font-size:var(--fc-type-h1);line-height:1.25;color:#31460f;font-weight:650}
+.customer-shell #account-main h2{font-size:var(--fc-type-h2);color:#25351a;line-height:1.4}
+.customer-shell #account-main h3{font-size:var(--fc-type-h3);color:#25351a}
+.customer-shell #account-main p{font-size:var(--fc-type-base);line-height:var(--fc-line-height);overflow-wrap:anywhere}
+.customer-shell #account-main .customer-help,.customer-shell #account-main .help,.customer-shell #account-main small,.customer-shell #account-main .metric-link small,.customer-shell #account-main .finance-metrics section small,.customer-shell #account-main .finance-metrics section span,.customer-shell #account-main table{font-size:var(--fc-type-meta)}
+.customer-shell #account-main label,.customer-shell #account-main button,.customer-shell #account-main .button,.customer-shell #account-main .button-link{font-size:var(--fc-type-ui)}
+.customer-shell #account-main input:not([type=checkbox]):not([type=radio]),.customer-shell #account-main select,.customer-shell #account-main textarea{font-family:inherit;font-size:var(--fc-type-base);min-width:0;max-width:100%}
+.customer-shell #account-main .panel,.customer-shell #account-main .metric-link,.customer-shell #account-main .metrics section,.customer-shell #account-main .finance-metrics section{border-radius:var(--fc-radius-card);box-shadow:none}
+.customer-shell #account-main a:not(.button):not(.button-link){color:#527000}
+.customer-shell :focus-visible{outline:2px solid #769900;outline-offset:3px}
+.customer-shell .media-overview{grid-template-columns:repeat(3,minmax(0,1fr))}
+.customer-shell .media-overview section strong{display:block;font-size:24px;line-height:1.35;overflow-wrap:anywhere}
+.customer-shell .media-overview section small{display:block;color:var(--muted)}
+.customer-shell .media-filter,.customer-shell .media-actions{display:flex;align-items:end;gap:8px;flex-wrap:wrap}
+.customer-shell .media-filter label{display:grid;gap:4px}
+.customer-shell .media-source{padding:10px 0;border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;overflow-wrap:anywhere}
+.customer-shell .media-source h3{margin:0}
+.customer-shell .account-settings-panel{max-width:760px}
+.customer-shell .account-settings-panel .stack{max-width:460px;margin-top:18px}
+@media(max-width:900px){.customer-shell .media-overview{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:760px){
+ body.customer-shell{display:block!important}
+ .customer-shell #app-sidebar{height:100vh!important;height:100dvh!important;max-width:100%;padding-bottom:max(12px,env(safe-area-inset-bottom))}
+ .customer-shell #account-main{padding:70px 14px 90px!important}
+ .customer-shell #account-main input:not([type=checkbox]):not([type=radio]),.customer-shell #account-main select,.customer-shell #account-main textarea{font-size:16px}
+ .customer-shell .media-overview{grid-template-columns:1fr}
+}

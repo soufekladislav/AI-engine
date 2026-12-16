@@ -1,0 +1,17 @@
+/* Fresh Design v1.0.0 — canonical theme tokens, loaded once by the host shell. */
+@import url("https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap");
+:root {
+  --fc-font-family: Poppins, system-ui, sans-serif;
+  --fc-color-primary: #9EC415;
+  --fc-color-secondary: #E40058;
+  --fc-color-ink: #111713;
+  --fc-type-base:14px;
+  --fc-type-ui:13px;
+  --fc-type-meta:12px;
+  --fc-type-h3:15px;
+  --fc-type-h2:16px;
+  --fc-type-h1:clamp(23px,3vw,30px);
+  --fc-line-height:1.55;
+  --fc-radius-card:8px;
+  --fc-radius-dialog:16px;
+}
