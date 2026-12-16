@@ -3,12 +3,9 @@ from dataclasses import dataclass
 from io import BytesIO
 import warnings
 
-from PIL import Image, ImageOps, UnidentifiedImageError
-
 MAX_BYTES = 16 * 1024 * 1024
 MAX_PIXELS = 20_000_000
 FORMATS = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp", "GIF": "image/gif"}
-Image.MAX_IMAGE_PIXELS = MAX_PIXELS
 
 
 class MediaError(ValueError):
@@ -47,6 +44,9 @@ class Result:
 
 
 def optimize(data: bytes, policy: Policy = Policy()) -> Result:
+    # Pillow and its process-global image settings are used only by the CLI worker.
+    from PIL import Image, ImageOps, UnidentifiedImageError
+    Image.MAX_IMAGE_PIXELS = MAX_PIXELS
     if not data or len(data) > MAX_BYTES:
         raise MediaError("invalid input size")
     try:

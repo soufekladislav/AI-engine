@@ -61,7 +61,7 @@ def register_media(app, customer_required):
         email = str(data.get("email", "")).strip().lower()
         name = str(data.get("name", "")).strip()[:250]
         kind = data.get("kind")
-        if not re.fullmatch(r"[^@\s]{1,120}@[^@\s]{1,120}", email) or not name or kind not in ("wordpress", "app"):
+        if len(email) > 190 or not re.fullmatch(r"[^@\s]{1,120}@[^@\s]{1,120}", email) or not name or kind not in ("wordpress", "app"):
             abort(400)
         email_hash = q.digest(email.encode())
         ip_hash = q.digest((request.remote_addr or "unknown").encode())
@@ -123,17 +123,26 @@ def register_media(app, customer_required):
 
     @app.post("/v1/media/jobs/<job_id>/upload")
     def media_upload(job_id):
+        # Authenticate and inspect metadata first. Do not hold the shared lock
+        # while a slow client transfers the body. Recheck all mutable state after read.
+        with SessionLocal() as db:
+            job = own_job(db, token_source(db), job_id)
+            if job.state in ("uploaded", "processing", "ready", "acked"):
+                return jsonify(snapshot(job))
+            if job.state != "awaiting_upload" or job.deadline <= q.now():
+                abort(409)
+            size, sha = job.before_bytes, job.input_sha
+            if request.content_length != size or request.mimetype != "application/octet-stream":
+                abort(400)
+        data = request.stream.read(size + 1)
+        if len(data) != size or q.digest(data) != sha:
+            abort(400)
         with q.lock("state.lock"), SessionLocal() as db:
             job = own_job(db, token_source(db), job_id)
             if job.state in ("uploaded", "processing", "ready", "acked"):
                 return jsonify(snapshot(job))
             if job.state != "awaiting_upload" or job.deadline <= q.now():
                 abort(409)
-            if request.content_length != job.before_bytes or request.mimetype != "application/octet-stream":
-                abort(400)
-            data = request.stream.read(job.before_bytes + 1)
-            if len(data) != job.before_bytes or q.digest(data) != job.input_sha:
-                abort(400)
             q.write_file(job.id, "in", data)
             q.state(job, "uploaded", ttl=q.UPLOAD_TTL)
             db.commit()
@@ -173,7 +182,7 @@ def register_media(app, customer_required):
         with q.lock("state.lock"), SessionLocal() as db:
             account = db.get(CustomerAccount, session["customer_account_id"])
             if not q.account_ok(db, account.id):
-                abort(403)
+                return render_template("account_media.html", disabled=True), 403
             email_hash = q.digest(account.email.strip().lower().encode())
             csrf = session.setdefault("media_csrf", secrets.token_urlsafe(32))
             if request.method == "POST":

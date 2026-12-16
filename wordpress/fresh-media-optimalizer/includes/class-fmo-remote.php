@@ -193,7 +193,10 @@ class Remote {
         } elseif ($j['state'] === 'ready') {
             // Recover from crash or failed acknowledgement after an atomic replacement.
             $a = self::asset($j['attachment_id']);
-            if (!empty($s['sha256']) && $a['sha256'] === $s['sha256']) self::ack($j,$c);
+            if (!empty($s['sha256']) && $a['sha256'] === $s['sha256']) {
+                self::finalize_metadata($j);
+                self::ack($j,$c);
+            }
         }
         delete_option('fmo_remote_last_error');
     }
@@ -242,13 +245,23 @@ class Remote {
                 throw new \RuntimeException('Kontrola uloženého souboru selhala.');
             // Existing URL, format, dimensions and thumbnail references are unchanged.
             // WordPress stores filesize in attachment metadata in newer versions.
-            $meta = wp_get_attachment_metadata($j['attachment_id']);
-            if (is_array($meta) && isset($meta['filesize'])) {
-                $meta['filesize'] = (int)$s['after_bytes'];
-                wp_update_attachment_metadata($j['attachment_id'],$meta);
-            }
+            self::finalize_metadata($j);
             self::ack($j,$c);
         } finally { if (is_file($tmp)) @unlink($tmp); }
+    }
+
+    private static function finalize_metadata($j) {
+        $meta = wp_get_attachment_metadata($j['attachment_id']);
+        if (is_array($meta) && isset($meta['filesize'])) {
+            $size = (int)$j['result']['after_bytes'];
+            if ((int)$meta['filesize'] !== $size) {
+                $meta['filesize'] = $size;
+                wp_update_attachment_metadata($j['attachment_id'],$meta);
+                $saved = wp_get_attachment_metadata($j['attachment_id']);
+                if (!is_array($saved) || (int)($saved['filesize'] ?? 0) !== $size)
+                    throw new \RuntimeException('Nepodařilo se potvrdit velikost v metadatech.');
+            }
+        }
     }
 
     private static function form_start() {

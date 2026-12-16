@@ -6,6 +6,9 @@ on:
       - 'tests/test_media_*'
       - 'wordpress/fresh-media-optimalizer/**'
       - 'scripts/fresh_media*'
+      - 'scripts/package-fresh-media.py'
+      - 'app/templates/account_media.html'
+      - 'flask_app.py'
       - 'requirements.txt'
       - '.github/workflows/fresh-media-pilot.yml'
   workflow_dispatch:
@@ -20,3 +23,10 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python -m unittest discover -s tests -p 'test_media_*.py' -v
       - run: find wordpress/fresh-media-optimalizer -name '*.php' -print0 | xargs -0 -n1 php -l
+      - run: python scripts/package-fresh-media.py --output build/fresh-media
+      - run: unzip -t build/fresh-media/fresh-media-optimalizer.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fresh-media-pilot-only
+          path: build/fresh-media/
+          retention-days: 7

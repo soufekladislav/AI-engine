@@ -9,7 +9,7 @@ import shutil
 import time
 import uuid
 
-from sqlalchemy import String, Integer, Text, ForeignKey, UniqueConstraint, select, func
+from sqlalchemy import String, Integer, Text, ForeignKey, UniqueConstraint, select, func, or_, and_
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base, SessionLocal
@@ -95,13 +95,18 @@ def spool():
 
 
 @contextmanager
-def lock(name):
+def lock(name, wait=0):
     fd = os.open(spool() / name, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise Busy() from exc
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError as exc:
+                if time.monotonic() >= deadline:
+                    raise Busy() from exc
+                time.sleep(0.05)
         yield
     finally:
         os.close(fd)
@@ -135,8 +140,9 @@ def write_file(job_id, suffix, data):
 
 def account_ok(db, account_id):
     account = db.get(CustomerAccount, account_id) if account_id else None
-    return bool(account and account.active and is_verified(db, account.id)
-                and not admin_suspended(db, account.id))
+    allowlist = {email.strip().lower() for email in os.environ.get("FRESH_MEDIA_PILOT_EMAILS", "").split(",") if email.strip()}
+    return bool(account and account.active and account.email.lower() in allowlist
+                and is_verified(db, account.id) and not admin_suspended(db, account.id))
 
 
 def source_ok(db, source):
@@ -154,7 +160,13 @@ def cleanup(db):
     ts = now()
     # Revoked sources cannot retain pending payloads. A worker killed mid-encode
     # leaves processing state; the next worker owns the exclusive worker lock.
-    jobs = db.scalars(select(MediaJob).where(MediaJob.state.in_(ACTIVE))).all()
+    jobs = db.scalars(select(MediaJob).outerjoin(Source, Source.id == MediaJob.source_id)
+                      .where(MediaJob.state.in_(ACTIVE), or_(
+                          Source.id.is_(None), Source.state != "active",
+                          MediaJob.state == "processing",
+                          and_(MediaJob.state == "queued", MediaJob.created < ts - QUEUE_TTL),
+                          and_(MediaJob.deadline > 0, MediaJob.deadline <= ts)))
+                      .order_by(MediaJob.updated).limit(100)).all()
     for job in jobs:
         source = db.get(Source, job.source_id)
         if not source_ok(db, source):
@@ -203,12 +215,21 @@ def worker_once():
                                 .order_by(Source.last_grant, MediaJob.created, MediaJob.id).limit(1))
                 if job:
                     source = db.get(Source, job.source_id)
+                    if not source_ok(db, source):
+                        state(job, "cancelled", "source unavailable")
+                        db.commit()
+                        return "cancelled"
                     source.last_grant = now()
                     job.attempts += 1
                     state(job, "awaiting_upload", ttl=UPLOAD_TTL)
                     db.commit()
                     return "granted"
                 return "idle"
+            if not source_ok(db, db.get(Source, job.source_id)):
+                state(job, "cancelled", "source unavailable")
+                remove_files(job.id)
+                db.commit()
+                return "cancelled"
             state(job, "processing", ttl=120)
             db.commit()
             job_id, policy, expected_sha, input_mime = job.id, job.policy, job.input_sha, job.input_mime
@@ -222,7 +243,7 @@ def worker_once():
             error = None
         except (MediaError, OSError, ValueError, MemoryError):
             result, error = None, "image rejected"
-        with lock("state.lock"), SessionLocal() as db:
+        with lock("state.lock", wait=10), SessionLocal() as db:
             job = db.get(MediaJob, job_id)
             if not job or job.state != "processing" or not source_ok(db, db.get(Source, job.source_id)):
                 remove_files(job_id)
