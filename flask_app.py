@@ -55,6 +55,7 @@ from app.provider_guard import all_provider_guards, clear_provider_guard
 from app import fresh_account
 from app.support import create_challenge, submit_support
 from app.schema_upgrade import ensure_schema_upgrades
+from app.media_api import register_media
 from werkzeug.security import check_password_hash
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -1888,6 +1889,8 @@ def customer_required(view):
                 session.clear(); return redirect('/account/login')
         return view(*args, **kwargs)
     return wrapped
+
+register_media(app, customer_required)
 
 # Fresh Key is registered only after both API and customer guards exist.
 from app.fresh_key import register_fresh_key

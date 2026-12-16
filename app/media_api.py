@@ -1,0 +1,236 @@
+"""Fresh Media pilot API; no remote fetching and no image decoding in HTTP."""
+from dataclasses import asdict
+import json
+import re
+import secrets
+from flask import abort, jsonify, redirect, render_template, request, session, Response
+from sqlalchemy import select, func
+from app.db import SessionLocal
+from app.models import CustomerAccount
+from app.media_optimizer import Policy, MediaError, MAX_BYTES, FORMATS
+from app import media_queue as q
+
+HEX = re.compile(r"^[0-9a-f]{64}$")
+
+
+def register_media(app, customer_required):
+    def json_body():
+        if not request.is_json or request.content_length is None or request.content_length > 8192:
+            abort(400)
+        data = request.get_json()
+        if not isinstance(data, dict):
+            abort(400)
+        return data
+
+    def token_source(db, pending=False):
+        token = request.headers.get("Authorization", "")
+        if not token.startswith("Bearer ") or len(token) > 160:
+            abort(401)
+        source = db.scalar(select(q.Source).where(q.Source.token_hash == q.digest(token[7:].encode())))
+        if not source:
+            abort(401)
+        if pending and source.state == "pending" and source.created >= q.now() - q.PAIR_TTL:
+            return source
+        if not q.source_ok(db, source):
+            abort(403)
+        return source
+
+    def own_job(db, source, job_id):
+        job = db.get(q.MediaJob, job_id)
+        if not job or job.source_id != source.id:
+            abort(404)
+        return job
+
+    def snapshot(job):
+        return dict(id=job.id, state=job.state, reason=job.reason, deadline=job.deadline,
+                    before_bytes=job.before_bytes, after_bytes=job.after_bytes,
+                    mime=job.mime, width=job.width, height=job.height, sha256=job.output_sha)
+
+    @app.before_request
+    def media_enabled():
+        if request.path.startswith("/v1/media/") and not q.enabled():
+            abort(503)
+
+    @app.errorhandler(q.Busy)
+    def media_busy(_):
+        return jsonify(error="media busy; retry"), 503, {"Retry-After": "10"}
+
+    @app.post("/v1/media/pair")
+    def media_pair():
+        data = json_body()
+        email = str(data.get("email", "")).strip().lower()
+        name = str(data.get("name", "")).strip()[:250]
+        kind = data.get("kind")
+        if len(email) > 190 or not re.fullmatch(r"[^@\s]{1,120}@[^@\s]{1,120}", email) or not name or kind not in ("wordpress", "app"):
+            abort(400)
+        email_hash = q.digest(email.encode())
+        ip_hash = q.digest((request.remote_addr or "unknown").encode())
+        token = secrets.token_urlsafe(32)
+        with q.lock("state.lock"), SessionLocal() as db:
+            for field, value, limit in ((q.Source.email_hash, email_hash, 5), (q.Source.ip_hash, ip_hash, 20)):
+                count = db.scalar(select(func.count()).select_from(q.Source).where(field == value, q.Source.created >= q.now() - 3600))
+                if count >= limit:
+                    abort(429)
+            count = db.scalar(select(func.count()).select_from(q.Source).where(q.Source.state == "pending", q.Source.created >= q.now() - q.PAIR_TTL))
+            if count >= 200:
+                abort(429)
+            # Do not look up the email or reveal whether an account exists.
+            source = q.Source(email_hash=email_hash, ip_hash=ip_hash, name=name,
+                              kind=kind, token_hash=q.digest(token.encode()))
+            db.add(source)
+            db.commit()
+            return jsonify(id=source.id, token=token, code=source.id[:8], expires_in=q.PAIR_TTL), 201
+
+    @app.get("/v1/media/pair")
+    def media_pair_status():
+        with SessionLocal() as db:
+            source = token_source(db, pending=True)
+            return jsonify(state=source.state)
+
+    @app.post("/v1/media/jobs")
+    def media_submit():
+        data = json_body()
+        sha, key, mime = data.get("sha256"), data.get("key"), data.get("mime")
+        size = data.get("bytes")
+        if not isinstance(sha, str) or not HEX.fullmatch(sha) or not isinstance(key, str) or not HEX.fullmatch(key):
+            abort(400)
+        if type(size) is not int or not 1 <= size <= MAX_BYTES or mime not in FORMATS.values():
+            abort(400)
+        with q.lock("state.lock"), SessionLocal() as db:
+            source = token_source(db)
+            existing = db.scalar(select(q.MediaJob).where(q.MediaJob.source_id == source.id, q.MediaJob.client_key == key))
+            if existing:
+                if (existing.input_sha, existing.before_bytes, existing.input_mime) != (sha, size, mime):
+                    abort(409)
+                return jsonify(snapshot(existing))
+            for filters, limit in (((q.MediaJob.source_id == source.id,), q.MAX_PENDING), ((), q.MAX_GLOBAL_PENDING)):
+                count = db.scalar(select(func.count()).select_from(q.MediaJob).where(q.MediaJob.state.in_(q.ACTIVE), *filters))
+                if count >= limit:
+                    abort(429)
+            policy = json.loads(source.policy)
+            policy["preserve_geometry"] = source.kind == "wordpress"
+            policy = Policy(**policy)
+            job = q.MediaJob(source_id=source.id, client_key=key, input_sha=sha,
+                             input_mime=mime, before_bytes=size, policy=json.dumps(asdict(policy)))
+            db.add(job)
+            db.commit()
+            return jsonify(snapshot(job)), 201
+
+    @app.get("/v1/media/jobs/<job_id>")
+    def media_status(job_id):
+        with SessionLocal() as db:
+            return jsonify(snapshot(own_job(db, token_source(db), job_id)))
+
+    @app.post("/v1/media/jobs/<job_id>/upload")
+    def media_upload(job_id):
+        # Authenticate and inspect metadata first. Do not hold the shared lock
+        # while a slow client transfers the body. Recheck all mutable state after read.
+        with SessionLocal() as db:
+            job = own_job(db, token_source(db), job_id)
+            if job.state in ("uploaded", "processing", "ready", "acked"):
+                return jsonify(snapshot(job))
+            if job.state != "awaiting_upload" or job.deadline <= q.now():
+                abort(409)
+            size, sha = job.before_bytes, job.input_sha
+            if request.content_length != size or request.mimetype != "application/octet-stream":
+                abort(400)
+        data = request.stream.read(size + 1)
+        if len(data) != size or q.digest(data) != sha:
+            abort(400)
+        with q.lock("state.lock"), SessionLocal() as db:
+            job = own_job(db, token_source(db), job_id)
+            if job.state in ("uploaded", "processing", "ready", "acked"):
+                return jsonify(snapshot(job))
+            if job.state != "awaiting_upload" or job.deadline <= q.now():
+                abort(409)
+            q.write_file(job.id, "in", data)
+            q.state(job, "uploaded", ttl=q.UPLOAD_TTL)
+            db.commit()
+            return jsonify(snapshot(job))
+
+    @app.get("/v1/media/jobs/<job_id>/result")
+    def media_result(job_id):
+        with q.lock("state.lock"), SessionLocal() as db:
+            job = own_job(db, token_source(db), job_id)
+            if job.state != "ready" or job.deadline <= q.now():
+                abort(409)
+            data = q.file_for(job.id, "out").read_bytes()
+            if len(data) != job.after_bytes or q.digest(data) != job.output_sha:
+                abort(503)
+            return Response(data, mimetype=job.mime, headers={"Cache-Control": "no-store"})
+
+    @app.post("/v1/media/jobs/<job_id>/ack")
+    def media_ack(job_id):
+        data = json_body()
+        with q.lock("state.lock"), SessionLocal() as db:
+            job = own_job(db, token_source(db), job_id)
+            if job.state not in ("ready", "acked") or data.get("sha256") != job.output_sha:
+                abort(409)
+            if job.state == "ready":
+                if job.deadline <= q.now():
+                    abort(409)
+                q.state(job, "acked", job.reason)
+                db.commit()
+            q.remove_files(job.id)
+            return jsonify(snapshot(job))
+
+    @app.route("/account/media", methods=["GET", "POST"])
+    @customer_required
+    def media_account():
+        if not q.enabled():
+            return render_template("account_media.html", disabled=True)
+        with q.lock("state.lock"), SessionLocal() as db:
+            account = db.get(CustomerAccount, session["customer_account_id"])
+            if not q.account_ok(db, account.id):
+                return render_template("account_media.html", disabled=True), 403
+            email_hash = q.digest(account.email.strip().lower().encode())
+            csrf = session.setdefault("media_csrf", secrets.token_urlsafe(32))
+            if request.method == "POST":
+                if not secrets.compare_digest(csrf, request.form.get("csrf", "")):
+                    abort(403)
+                source = db.get(q.Source, request.form.get("source_id", ""))
+                action = request.form.get("action")
+                if not source:
+                    abort(404)
+                if source.state == "pending" and source.email_hash == email_hash and source.created >= q.now() - q.PAIR_TTL:
+                    if action == "approve":
+                        source.account_id, source.state = account.id, "active"
+                    elif action == "reject":
+                        source.state = "rejected"
+                    else:
+                        abort(400)
+                elif source.account_id == account.id and source.state == "active":
+                    if action == "revoke":
+                        source.state = "revoked"
+                    elif action == "settings":
+                        try:
+                            policy = Policy(quality=int(request.form["quality"]), max_side=int(request.form["max_side"]),
+                                            target_kb=int(request.form["target_kb"]), format=request.form["format"])
+                        except (ValueError, KeyError, MediaError):
+                            abort(400)
+                        source.policy = json.dumps(asdict(policy))
+                    else:
+                        abort(400)
+                else:
+                    abort(403)
+                db.commit()
+                return redirect("/account/media", code=303)
+            sources = db.scalars(select(q.Source).where(q.Source.account_id == account.id)).all()
+            pending = db.scalars(select(q.Source).where(q.Source.email_hash == email_hash, q.Source.state == "pending",
+                                                         q.Source.created >= q.now() - q.PAIR_TTL)).all()
+            ids = [s.id for s in sources]
+            selected = request.args.get("source", "")
+            if selected:
+                if selected not in ids:
+                    abort(404)
+                ids = [selected]
+            def totals(states):
+                return db.execute(select(func.count(q.MediaJob.id), func.coalesce(func.sum(q.MediaJob.before_bytes), 0),
+                                         func.coalesce(func.sum(q.MediaJob.after_bytes), 0))
+                                  .where(q.MediaJob.source_id.in_(ids), q.MediaJob.state.in_(states))).one()
+            completed = totals(("acked",))
+            remaining = totals(q.ACTIVE)
+            history = db.scalars(select(q.MediaJob).where(q.MediaJob.source_id.in_(ids)).order_by(q.MediaJob.created.desc()).limit(50)).all()
+            return render_template("account_media.html", csrf=csrf, sources=sources, pending=pending,
+                                   completed=completed, remaining=remaining, history=history,
+                                   selected=selected, policies={s.id: json.loads(s.policy) for s in sources})
