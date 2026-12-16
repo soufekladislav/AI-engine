@@ -19,6 +19,11 @@ class Policy:
     target_kb: int = 250
     format: str = "auto"
     preserve_geometry: bool = False
+    max_width: int = 0
+    preview_only: bool = False
+    png_format: str = "inherit"
+    alpha_format: str = "auto"
+    request_signature: str = ""
 
     def __post_init__(self):
         if type(self.quality) is not int or not 50 <= self.quality <= 100:
@@ -27,10 +32,18 @@ class Policy:
             raise MediaError("invalid max_side")
         if type(self.target_kb) is not int or self.target_kb not in (0, 150, 250, 500):
             raise MediaError("invalid target_kb")
-        if self.format not in ("auto", "original", "JPEG", "WEBP"):
+        if self.format not in ("auto", "original", "JPEG", "WEBP", "PNG"):
             raise MediaError("invalid format")
-        if type(self.preserve_geometry) is not bool:
-            raise MediaError("invalid preserve_geometry")
+        if type(self.preserve_geometry) is not bool or type(self.preview_only) is not bool:
+            raise MediaError("invalid geometry or preview flag")
+        if type(self.max_width) is not int or self.max_width not in (0, 800, 1200, 1400, 1600, 1920, 2560):
+            raise MediaError("invalid max_width")
+        if self.png_format not in ("inherit", "original", "JPEG", "WEBP", "PNG"):
+            raise MediaError("invalid png_format")
+        if self.alpha_format not in ("auto", "original", "PNG", "WEBP"):
+            raise MediaError("invalid alpha_format")
+        if not isinstance(self.request_signature, str) or len(self.request_signature) > 64:
+            raise MediaError("invalid request signature")
 
 
 @dataclass(frozen=True)
@@ -68,7 +81,16 @@ def optimize(data: bytes, policy: Policy = Policy()) -> Result:
                 if policy.preserve_geometry and orientation != 1:
                     return Result(data, original.mime, width, height, False, "orientation preserved")
                 image = ImageOps.exif_transpose(source)
-                alpha = "A" in image.getbands() or "transparency" in image.info
+                # RGBA is often an entirely opaque AI-generated PNG. Inspect the
+                # alpha channel rather than treating the channel's existence as transparency.
+                alpha = False
+                if "A" in image.getbands() or "transparency" in image.info:
+                    rgba = image.convert("RGBA")
+                    alpha = rgba.getchannel("A").getextrema()[0] < 255
+                    if alpha:
+                        image = rgba
+                    else:
+                        image = rgba.convert("RGB")
                 if policy.preserve_geometry:
                     output_format = fmt
                 elif policy.format == "original":
@@ -77,10 +99,18 @@ def optimize(data: bytes, policy: Policy = Policy()) -> Result:
                     output_format = "WEBP" if alpha else "JPEG"
                 else:
                     output_format = policy.format
+                if not policy.preserve_geometry:
+                    if fmt == "PNG" and not alpha and policy.png_format != "inherit":
+                        output_format = fmt if policy.png_format == "original" else policy.png_format
+                    if alpha and policy.alpha_format != "auto":
+                        output_format = fmt if policy.alpha_format == "original" else policy.alpha_format
                 if alpha and output_format == "JPEG":
                     output_format = "PNG"
                 if not policy.preserve_geometry and policy.max_side:
                     image.thumbnail((policy.max_side, policy.max_side), Image.Resampling.LANCZOS)
+                if not policy.preserve_geometry and policy.max_width and image.width > policy.max_width:
+                    height = max(1, round(image.height * policy.max_width / image.width))
+                    image = image.resize((policy.max_width, height), Image.Resampling.LANCZOS)
                 image = image.convert("RGBA" if alpha else "RGB")
                 # Keep the embedded color profile where conversion does not change color space.
                 icc = source.info.get("icc_profile") if source.mode in ("RGB", "RGBA") else None

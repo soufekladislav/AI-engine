@@ -55,6 +55,34 @@ class MediaTests(unittest.TestCase):
         data = encode(im, "JPEG", exif=exif, quality=100)
         self.assertEqual(optimize(data, Policy(preserve_geometry=True)).data, data)
 
+    def test_preview_width_and_webp(self):
+        data = encode(Image.new("RGB", (2400, 1800), "blue"), "PNG", compress_level=0)
+        result = optimize(data, Policy(max_side=0, max_width=1400, format="WEBP", preview_only=True))
+        self.assertEqual((result.width, result.height, result.mime), (1400, 1050, "image/webp"))
+        self.assertLess(len(result.data), len(data))
+
+    def test_preview_portrait_does_not_limit_height(self):
+        data = encode(Image.new("RGBA", (1000, 1900), (12, 34, 56, 100)), "PNG", compress_level=0)
+        result = optimize(data, Policy(max_side=0, max_width=1400, format="WEBP", preview_only=True))
+        self.assertEqual((result.width, result.height), (1000, 1900))
+        with Image.open(io.BytesIO(result.data)) as actual:
+            self.assertEqual(actual.convert("RGBA").getpixel((0, 0))[3], 100)
+
+    def test_png_format_and_alpha_rules(self):
+        opaque = encode(Image.new("RGB", (1600, 1200), "blue"), "PNG", compress_level=0)
+        result = optimize(opaque, Policy(max_side=0, max_width=1400, format="JPEG", png_format="WEBP"))
+        self.assertEqual((result.mime,result.width), ("image/webp",1400))
+        transparent = encode(Image.new("RGBA", (1600, 1200), (12,34,56,100)), "PNG", compress_level=0)
+        result = optimize(transparent, Policy(max_side=0, max_width=1400, format="WEBP", alpha_format="PNG"))
+        self.assertEqual(result.mime, "image/png")
+        with Image.open(io.BytesIO(result.data)) as actual:
+            self.assertEqual(actual.convert("RGBA").getpixel((0,0))[3],100)
+
+    def test_opaque_rgba_uses_preferred_format(self):
+        data = encode(Image.new("RGBA", (1800,1200), (12,34,56,255)), "PNG", compress_level=0)
+        result = optimize(data,Policy(max_side=0,max_width=1400,format="JPEG",alpha_format="PNG"))
+        self.assertEqual((result.mime,result.width),("image/jpeg",1400))
+
     def test_no_growth(self):
         data = encode(Image.new("RGB", (2, 2), "white"), "PNG")
         self.assertLessEqual(len(optimize(data).data), len(data))

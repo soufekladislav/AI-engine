@@ -171,7 +171,7 @@ def customer_credit_activity(db, account_id, limit=30):
 def customer_ledger_type(entry):
     return {'woocommerce_topup':'Dobití kreditů','topup':'Dobití kreditů',
             'reserve':'Rezervace kreditů','settlement':'Vyúčtování požadavku',
-            'usage':'Čerpání kreditů','account_deletion':'Ukončení účtu',
+            'usage':'Čerpání kreditů','media_optimization':'Optimalizace obrázků','account_deletion':'Ukončení účtu',
             'refund':'Vrácení kreditů','promo_welcome':'Uvítací promo kredit','promo_manual':'Promo kredit'}.get(entry, 'Pohyb kreditů')
 
 
