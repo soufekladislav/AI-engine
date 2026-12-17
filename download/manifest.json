@@ -1,9 +1,9 @@
 {
-  "version": "0.8.22",
+  "version": "0.8.23",
   "archive": "fresh-ai-engine.zip",
-  "sha256": "d9cd07ebf0df920245c0236e08363ed22a79288214a815c7fff450c4ee1a55f5",
+  "sha256": "56e22ba34e57f989e8f791d0f15e986579675670942790ecece5f2ba3466bec1",
   "kind": "source-overlay",
-  "source_commit": "c6af2687f85ec93b704d61b70d681f7b51d7dac9",
+  "source_commit": "64d8a39289c6cae9bcc953d5d91c8f62399d7d41",
   "files": [
     "flask_app.py",
     "app/promo_credits.py",
@@ -64,6 +64,23 @@
     "requirements.txt",
     "docs-fresh-media-pilot.md",
     "docs-fresh-media-workflow.md",
-    "docs-account-ux-47.md"
+    "docs-account-ux-47.md",
+    "app/model_admin.py",
+    "app/model_policy.py",
+    "app/routing_intent.py",
+    "app/router.py",
+    "app/routing_trace.py",
+    "app/routing_knowledge.py",
+    "app/capabilities.py",
+    "app/provider_guard.py",
+    "app/providers/anthropic.py",
+    "app/providers/gemini.py",
+    "app/schema_upgrade.py",
+    "fresh-ai-engine-schema.sql",
+    "app/static/fresh-ai-engine-schema.sql",
+    "app/templates/models.html",
+    "app/templates/job_detail.html",
+    "app/static/admin-ux.css",
+    "docs-adaptive-router-56.md"
   ]
 }
