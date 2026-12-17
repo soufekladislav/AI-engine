@@ -47,3 +47,20 @@
  .admin-shell #account-main dl{grid-template-columns:minmax(85px,35%) minmax(0,1fr)}
  .admin-shell #account-main .metrics{grid-template-columns:1fr}
 }
+
+/* 0.8.24 · compact catalog and operational comparison, shared Fresh tokens */
+.admin-shell .catalog-scroll{overflow-x:auto;max-width:100%;margin:12px 0}
+.admin-shell .catalog-table{border-collapse:collapse;width:100%;font-size:var(--fc-type-meta)}
+.admin-shell .catalog-table th,.admin-shell .catalog-table td{text-align:left;vertical-align:top;padding:10px 9px;border-bottom:1px solid var(--line);white-space:normal}
+.admin-shell .catalog-table th{color:var(--muted);font-weight:600}
+.admin-shell .catalog-table td small{display:block;color:var(--muted);margin-top:4px;line-height:1.35;overflow-wrap:anywhere}
+.admin-shell .catalog-table td strong{overflow-wrap:anywhere}
+.admin-shell .catalog-table .status{white-space:nowrap;display:inline-block;margin-top:3px}
+.admin-shell .registry-table{min-width:890px}
+.admin-shell .registry-table td:nth-child(2){min-width:205px}
+.admin-shell .registry-table td:nth-child(3){min-width:125px}
+.admin-shell .catalog-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.admin-shell .registry-editor-row[hidden]{display:none}
+.admin-shell .registry-editor-row>td{padding:16px;background:var(--surface,#f8f9fa)}
+.admin-shell .registry-editor-row form{margin:8px 0}
+.admin-shell .catalog-table button{min-height:32px;white-space:nowrap}

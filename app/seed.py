@@ -78,4 +78,6 @@ def seed_defaults(db):
             # them does not overwrite operator routing configuration.
             row.label = label
             row.description = description
+    from app.model_catalog import initialize
+    initialize(db)
     db.commit()

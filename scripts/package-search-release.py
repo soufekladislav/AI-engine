@@ -18,6 +18,7 @@ files += ["app/model_admin.py", "app/model_policy.py", "app/routing_intent.py",
           "app/static/fresh-ai-engine-schema.sql", "app/templates/models.html",
           "app/templates/job_detail.html", "app/static/admin-ux.css",
           "docs-adaptive-router-56.md"]
+files += ["app/model_catalog.py", "app/seed.py", "app/worker.py", "docs-model-catalog-56.md"]
 assert len(files) == len(set(files))
 version=re.search(r"^VERSION = ['\"]([^'\"]+)['\"]",(root/"app/diagnostics.py").read_text(),re.M).group(1)
 assert re.fullmatch(r"\d+\.\d+\.\d+",version)

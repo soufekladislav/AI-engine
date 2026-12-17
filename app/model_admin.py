@@ -18,10 +18,16 @@ TEST_MAX_TOKENS = 4096
 
 def route_revision(route):
     # Reject stale edits without relying on DATETIME precision on MariaDB.
+    def stamp(value):
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc).isoformat()
     material = [route.id, route.provider, route.model_name, route.enabled, route.quality,
                 route.priority, route.capabilities, route.routing_profile_json,
                 route.reasoning_profile, route.input_usd_per_million, route.output_usd_per_million,
-                route.verification_state, str(route.verified_at), str(route.updated_at)]
+                route.verification_state, stamp(route.verified_at), stamp(route.updated_at)]
     return hashlib.sha256(json.dumps(material, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -92,7 +98,7 @@ def form_values(form, row=None):
     return val
 
 
-def create_route(db, form):
+def create_route(db, form, *, price_source="operator_configured"):
     values = form_values(form)
     if db.scalar(select(ModelRoute).where(ModelRoute.provider == values["provider"],
                                            ModelRoute.model_name == values["model_name"])):
@@ -102,11 +108,11 @@ def create_route(db, form):
     db.add(row)
     db.flush()
     from app.cost_accounting import snapshot_route_price
-    snapshot_route_price(db, row)
+    snapshot_route_price(db, row, source=price_source)
     return row
 
 
-def update_route(db, row, form):
+def update_route(db, row, form, *, price_source="operator_configured"):
     if form.get("revision") != route_revision(row):
         raise ValueError("Nastavení se mezitím změnilo. Načti aktuální kartu před uložením.")
     if row.verification_state == "testing" and row.updated_at:
@@ -131,5 +137,64 @@ def update_route(db, row, form):
         row.verification_state = "pending"
         row.verified_at = None
     row.enabled = enabled
-    snapshot_route_price(db, row)
+    snapshot_route_price(db, row, source=price_source)
     return row
+
+
+def verify_route(db, model_id, revision, providers):
+    """Single exact-route paid probe, shared by manual and queued verification."""
+    from sqlalchemy import update
+    from app.engine import create_job, execute_job, fail_job_safely
+    from app.schemas import EngineRequest
+    from app.model_catalog import retired_for_provider
+    if db.get_bind().dialect.name == "sqlite":
+        db.execute(update(ModelRoute).where(ModelRoute.id == model_id)
+                   .values(id=ModelRoute.id, updated_at=ModelRoute.updated_at))
+    row = db.scalar(select(ModelRoute).where(ModelRoute.id == model_id).with_for_update()
+                    .execution_options(populate_existing=True))
+    if row is None:
+        return 404, "Model nenalezen.", None
+    if row.enabled or row.provider == "mock" or revision != route_revision(row):
+        return 409, "Ověření je určeno pro neaktivní model. Obnov stránku.", None
+    if row.verification_state == "testing":
+        stamp = row.updated_at
+        if stamp and stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        if stamp and datetime.now(timezone.utc) - stamp < timedelta(minutes=5):
+            return 409, "Ověření tohoto modelu už probíhá.", None
+    provider = providers.get(row.provider)
+    if not provider or not provider.available():
+        return 422, "Nejdříve nastav API klíč poskytovatele.", None
+    if retired_for_provider(row.provider, row.model_name, provider, db=db):
+        return 422, "Tento model byl v oficiálním API ukončen.", None
+    if not (row.input_usd_per_million > 0 or row.output_usd_per_million > 0):
+        return 422, "Nejdříve nastav cenu modelu.", None
+    row.verification_state = "testing"
+    row.verified_at = None
+    row.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(row)
+    before = route_revision(row)
+    req = EngineRequest(source="admin-model-test", task_type="chat", quality="best",
+                        prompt="Odpověz jediným slovem: OK",
+                        max_output_tokens=TEST_MAX_TOKENS, max_cost_usd=TEST_BUDGET_USD)
+    job = create_job(db, req, claim_sync=True)
+    try:
+        job = execute_job(db, job, force_route_code=row.code, allow_disabled_test=True)
+    except Exception as exc:
+        job = fail_job_safely(db, job, "model_verification_failed", exc)
+    job_id = job.id
+    completed = (job.status == "completed" and job.result_validated and
+                 (getattr(job, "_fresh_output", "") or "").strip().upper() == "OK"
+                 and job.selected_route_code == row.code and job.estimated_cost_usd <= TEST_BUDGET_USD)
+    db.rollback()
+    row = db.scalar(select(ModelRoute).where(ModelRoute.id == model_id).with_for_update()
+                    .execution_options(populate_existing=True))
+    if row and route_revision(row) == before:
+        row.verification_state = "passed" if completed else "failed"
+        row.verified_at = datetime.now(timezone.utc) if completed else None
+        db.commit()
+        return (200 if completed else 422), ("Model ověřen. Nyní jej můžeš aktivovat." if completed else
+                "Ověření se nezdařilo. Zkontroluj cenu, API přístup a detail testu."), job_id
+    db.rollback()
+    return 409, "Během testu se změnila konfigurace. Ověření zopakuj.", job_id
