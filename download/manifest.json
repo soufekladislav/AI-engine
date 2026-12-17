@@ -1,9 +1,9 @@
 {
   "version": "0.8.24",
   "archive": "fresh-ai-engine.zip",
-  "sha256": "27ce99a4f46e6ea88fc472b43d5b17769f5e0675a066dbe52c011ece7c990af0",
+  "sha256": "a6fff44c5be35c1370083f9a468a2beaa612c946d9335abc4fa2e8ecfd3774b7",
   "kind": "source-overlay",
-  "source_commit": "1c42884f793b2429888eb39995317d4b4e35235c",
+  "source_commit": "e8b16e812c72c7e730a4c12b3fe8a957a71420ef",
   "files": [
     "flask_app.py",
     "app/promo_credits.py",
@@ -81,6 +81,10 @@
     "app/templates/models.html",
     "app/templates/job_detail.html",
     "app/static/admin-ux.css",
-    "docs-adaptive-router-56.md"
+    "docs-adaptive-router-56.md",
+    "app/model_catalog.py",
+    "app/seed.py",
+    "app/worker.py",
+    "docs-model-catalog-56.md"
   ]
 }
