@@ -1,7 +1,144 @@
 {% extends "base.html" %}
-{% block title %}Modely · Fresh AI Engine{% endblock %}
-{% block content %}<header><div><h1>Modely & Router 2.0</h1><p>Router vybírá jeden model ještě před prvním API voláním. Rozhoduje podle konkrétní operace, požadovaných dovedností, lokálního profilu modelu, vlastní historie Fresh AI, ceny a latence. Priorita je pouze poslední tie-breaker.</p></div></header>
-<section class="panel"><p class="notice warn"><strong>Profily nejsou vendor benchmark.</strong> Jsou to lokální routingové znalosti Fresh AI Engine v rozsahu 1–5. Můžeš je upravit podle praxe. Pokud vlastní profil smažeš, Engine použije vestavěný výchozí profil pro providera. <strong>Mock-local</strong> zůstává pouze ruční test; skutečná lokální paměť se vyhodnocuje před externím routingem.</p><table><thead><tr><th>Route</th><th>Provider</th><th>Model</th><th>API</th><th>Nastavení</th></tr></thead><tbody>
-{% for m in models %}<tr><td><strong>{{ m.code }}</strong>{% if m.provider=='mock' %}<small>Pouze ruční test</small>{% endif %}</td><td>{{ m.provider }}</td><td>{{ m.model_name }}</td><td><span class="status {{ 'completed' if availability.get(m.provider) else 'failed' }}">{{ 'připojeno' if availability.get(m.provider) else 'testovací režim vypnutý' if m.provider=='mock' else 'bez klíče' }}</span></td><td>
-<form class="model-form" method="post" action="/admin/models/{{ m.id }}/update"><label><input type="checkbox" name="enabled" {% if m.enabled %}checked{% endif %}> aktivní</label><label>Základní kvalita <input type="number" min="1" max="5" name="quality" value="{{ m.quality }}"></label><label>Priorita (jen tie-break) <input type="number" name="priority" value="{{ m.priority }}"></label><label>Capabilities <input name="capabilities" value="{{ m.capabilities }}"></label><label>$ / 1M input <input type="number" step="0.000001" name="input_price" value="{{ m.input_usd_per_million }}"></label><label>$ / 1M output <input type="number" step="0.000001" name="output_price" value="{{ m.output_usd_per_million }}"></label><label>Routing profil 1–5 <textarea name="routing_profile_json" rows="5" style="width:100%;font-family:monospace">{{ routing_profiles.get(m.id,'') }}</textarea></label><button>Uložit</button></form>
-</td></tr>{% endfor %}</tbody></table></section>{% endblock %}
+{% block title %}Modely a routing · Fresh AI Engine{% endblock %}
+{% macro profile_select(provider, selected, new=false) %}
+<select name="reasoning_profile" {% if new %}id="new-reasoning"{% endif %}>
+  {% for key,label in profiles.items() %}
+  {% if new or key in ('auto','provider_default') or key in profiles_by_provider.get(provider,()) %}
+  <option value="{{ key }}" {% if selected == key %}selected{% endif %}>{{ label }}</option>
+  {% endif %}{% endfor %}
+</select>
+{% endmacro %}
+{% macro quality_select(selected) %}
+<select name="quality" required>
+{% for number,label in [(1,'1 – testovací'),(2,'2 – základní'),(3,'3 – úsporná'),(4,'4 – vyvážená'),(5,'5 – pokročilá')] %}
+<option value="{{ number }}" {% if selected|int == number %}selected{% endif %}>{{ label }}</option>
+{% endfor %}
+</select>
+{% endmacro %}
+{% block content %}
+<header><div><h1>Modely a routing</h1><p>Správa dostupných modelů, inteligence a nákladů. Engine vybírá automaticky podle úlohy, kontextu a rozpočtu.</p></div><a class="button-link secondary-button" href="/admin/test">Test úlohy</a></header>
+{% for category,message in get_flashed_messages(with_categories=true) %}
+  {% if category == 'model_test' %}<p class="notice"><a href="{{ url_for('admin_job_detail',job_id=message.replace('Detail testu: ','')) }}">Zobrazit detail ověření a náklad</a></p>
+  {% else %}<p class="notice {% if category=='error' %}warn{% endif %}" role="status">{{ message }}</p>{% endif %}
+{% endfor %}
+{% if error %}<p class="notice warn" role="alert">{{ error }}</p>{% endif %}
+<section class="panel">
+  <details class="model-add" {% if adding %}open{% endif %}>
+    <summary>Přidat model</summary>
+    <form method="post" action="{{ url_for('admin_create_model') }}" id="model-create">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <div class="model-form-grid">
+        <label class="model-span">Předvolba (nepovinné)
+          <select id="model-preset"><option value="">Vlastní model</option>{% for preset in presets %}<option value="{{ loop.index0 }}">{{ preset.label }}</option>{% endfor %}</select>
+          <small>Orientační základní ceníky k 17. 12. 2026. Ověř aktuální ceny svého účtu.</small>
+        </label>
+        <label>Poskytovatel
+          <select name="provider" required id="new-provider">{% for provider,name in [('openai','OpenAI'),('anthropic','Anthropic'),('deepseek','DeepSeek'),('gemini','Google Gemini')] %}<option value="{{ provider }}" {% if adding and submitted.get('provider')==provider %}selected{% endif %}>{{ name }}</option>{% endfor %}</select>
+        </label>
+        <label>Model ID <input name="model_name" required maxlength="120" placeholder="např. gpt-6-luna" value="{{ submitted.get('model_name','') if adding else '' }}"></label>
+        <label>Cena vstupu ($ / 1 mil. tokenů)<input name="input_price" type="number" step="any" min="0" max="10000" required value="{{ submitted.get('input_price','') if adding else '' }}"></label>
+        <label>Cena výstupu ($ / 1 mil. tokenů)<input name="output_price" type="number" step="any" min="0" max="10000" required value="{{ submitted.get('output_price','') if adding else '' }}"></label>
+        <label>Úroveň kvality {{ quality_select(submitted.get('quality',3) if adding else 3) }}</label>
+        <label>Uvažování {{ profile_select('',submitted.get('reasoning_profile','auto') if adding else 'auto',true) }}</label>
+        <label class="model-span">Schopnosti <input name="capabilities" maxlength="250" required value="{{ submitted.get('capabilities','text,general,chat') if adding else 'text,general,chat' }}"><small>Např. text,general,chat,analysis,marketing,seo,coding</small></label>
+      </div>
+      <button class="primary-action" type="submit">Přidat neaktivní model</button>
+      <p class="model-note">Nový model nezíská žádný zákaznický provoz, dokud jej neověříš a neaktivuješ.</p>
+    </form>
+  </details>
+</section>
+<section class="panel">
+  <div class="panelhead"><div><h2>Registrované modely</h2><p>Ceny jsou v USD za 1 milion tokenů. Uvažování je řízeno režimem úlohy; skutečné náklady se evidují podle usage poskytovatele a uložené verze ceny.</p></div></div>
+  <div class="models-list">
+    {% for m in models %}
+    {% set data = submitted if edit_id == m.id else {} %}
+    {% set blocked = provider_guards.get(m.provider, {}).get('state') == 'open' or route_guards[m.id].state == 'open' %}
+    {% set available = availability.get(m.provider) %}
+    {% set tariff = tariffs.get(m.id) %}
+    <article class="model-card" id="model-{{ m.id }}">
+      <div class="model-card-head">
+        <div>
+          <small class="model-provider">{{ {'openai':'OpenAI','anthropic':'Anthropic','deepseek':'DeepSeek','gemini':'Google Gemini','mock':'Lokální test'}.get(m.provider,m.provider) }}</small>
+          <h3>{{ m.model_name }}</h3>
+          {% if m.provider=='mock' %}<span class="status">Pouze ruční test</span>
+          {% elif not m.enabled %}<span class="status">Neaktivní</span>
+          {% elif blocked or not available or m.verification_state in ('pending','failed','testing') or (m.input_usd_per_million==0 and m.output_usd_per_million==0) %}<span class="status failed">Aktivní · nedostupný</span>
+          {% else %}<span class="status completed">Aktivní</span>{% endif %}
+          {% if m.provider!='mock' %}
+          <small>{{ 'API klíč nastaven' if available else 'API klíč chybí' }}{% if blocked %} · Dočasná ochrana po chybě{% elif provider_guards.get(m.provider, {}).get('state')=='half_open' %} · Čeká na ověření dostupnosti{% endif %}</small>
+          <small>{% if m.verification_state=='passed' %}Ověřen {{ m.verified_at|prague_time('%d.%m.%Y %H:%M') }}{% elif m.verification_state=='testing' %}Probíhá ověření{% elif m.verification_state=='failed' %}Ověření selhalo{% elif m.verification_state=='pending' %}Čeká na ověření{% else %}Původní konfigurace{% endif %}</small>
+          {% endif %}
+        </div>
+        <div class="model-price">
+          <small>Vstup / výstup</small><strong>${{ '%g'|format(m.input_usd_per_million) }} / ${{ '%g'|format(m.output_usd_per_million) }}</strong>
+          <small class="tariff-meta">{% if tariff %}Ceník #{{ tariff.id }}{% else %}Ceník zatím bez verze{% endif %}</small>
+        </div>
+        <div><small>Kvalita {{ m.quality }}/5</small><strong>{{ 'Adaptivní' if effective_profiles[m.id] != 'provider_default' else 'Výchozí provider' }}</strong><small>{{ profiles[effective_profiles[m.id]] }}</small></div>
+      </div>
+      {% if m.provider != 'mock' and not m.enabled %}
+      <div class="model-card-actions">
+        <form method="post" action="{{ url_for('admin_verify_model',model_id=m.id) }}">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ revision[m.id] }}">
+          <button type="submit" class="secondary-button" {% if not available or (m.input_usd_per_million==0 and m.output_usd_per_million==0) %}disabled{% endif %}>Ověřit model</button>
+        </form>
+        <small>Jedno placené testovací volání, rozpočtový odhad max. ${{ test_budget }}.</small>
+      </div>
+      {% endif %}
+      <details class="model-editor" {% if edit_id==m.id %}open{% endif %}>
+        <summary>Upravit nastavení</summary>
+        <form method="post" action="{{ url_for('admin_update_model',model_id=m.id) }}">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ revision[m.id] }}">
+          <div class="model-form-grid">
+            <label>Cena vstupu ($ / 1 mil. tokenů) <input name="input_price" type="number" min="0" max="10000" step="any" required value="{{ data.get('input_price',m.input_usd_per_million) }}"></label>
+            <label>Cena výstupu ($ / 1 mil. tokenů) <input name="output_price" type="number" min="0" max="10000" step="any" required value="{{ data.get('output_price',m.output_usd_per_million) }}"></label>
+            <label>Úroveň kvality {{ quality_select(data.get('quality',m.quality)) }}</label>
+            <label>Uvažování {{ profile_select(m.provider,data.get('reasoning_profile',m.reasoning_profile or 'auto')) }}</label>
+            <label class="check model-span"><input type="checkbox" name="enabled" {% if (data.get('enabled')=='on' if edit_id==m.id else m.enabled) %}checked{% endif %} {% if not m.enabled and m.provider!='mock' and m.verification_state!='passed' %}disabled{% endif %}> Aktivní ve výběru modelů</label>
+          </div>
+          {% if m.enabled and m.provider!='mock' %}<small>Pro změnu protokolu uvažování model nejprve deaktivuj a znovu ověř.</small>{% endif %}
+          {% if not m.enabled and m.provider!='mock' and m.verification_state!='passed' %}<small>Aktivace se odemkne po úspěšném ověření.</small>{% endif %}
+          <details class="model-advanced" {% if edit_id==m.id %}open{% endif %}>
+            <summary>Pokročilé nastavení</summary>
+            <div class="model-form-grid">
+              <label>Priorita při shodě skóre <input name="priority" type="number" min="0" max="1000" required value="{{ data.get('priority',m.priority) }}"></label>
+              <label class="model-span">Schopnosti <input name="capabilities" maxlength="250" required value="{{ data.get('capabilities',m.capabilities) }}"></label>
+              <label class="model-span">Vlastní profil dovedností (JSON, 1–5)
+                <textarea name="routing_profile_json" rows="4" placeholder="Prázdné = výchozí profil">{{ data.get('routing_profile_json',m.routing_profile_json or '') }}</textarea>
+                <small>Volitelné. Hodnocení jsou lokální odhady, nikoliv benchmarky výrobce.</small>
+              </label>
+            </div>
+          </details>
+          <div class="action-row"><button type="submit" class="primary-action">Uložit</button><a class="button-link secondary-button" href="{{ url_for('admin_models') }}#model-{{ m.id }}">Zrušit</a></div>
+        </form>
+      </details>
+    </article>
+    {% else %}<p>Žádné modely. Přidej první model.</p>{% endfor %}
+  </div>
+</section>
+{% endblock %}
+{% block scripts %}
+<script type="application/json" id="model-presets-data">{{ presets|tojson }}</script>
+<script type="application/json" id="model-profiles-data">{{ profiles_by_provider|tojson }}</script>
+<script>
+(() => {
+  const form=document.querySelector('#model-create');
+  if(!form)return;
+  const presets=JSON.parse(document.querySelector('#model-presets-data').textContent);
+  const allowed=JSON.parse(document.querySelector('#model-profiles-data').textContent);
+  const provider=form.elements.provider, profile=form.elements.reasoning_profile;
+  const filter=()=>{
+    const names=['auto','provider_default',...(allowed[provider.value]||[])];
+    for(const option of profile.options)option.hidden=option.disabled=!names.includes(option.value);
+    if(!names.includes(profile.value))profile.value='auto';
+  };
+  provider.addEventListener('change',filter);
+  document.querySelector('#model-preset').addEventListener('change',e=>{
+    if(e.target.value==='')return;
+    const preset=presets[Number(e.target.value)];
+    for(const key of ['provider','model_name','quality','input_price','output_price','capabilities'])form.elements[key].value=preset[key];
+    profile.value='auto';filter();
+  });
+  filter();
+})();
+</script>
+{% endblock %}

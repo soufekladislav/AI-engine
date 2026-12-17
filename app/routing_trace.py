@@ -4,22 +4,22 @@ from app.routing_knowledge import build_execution_profile
 
 
 def inspect_routes(db, task_type, quality, prompt, max_output_tokens, max_cost_usd,
-                   force_route_code=None, context=None, operation=None):
+                   force_route_code=None, context=None, operation=None, allow_disabled_test=False):
     execution = build_execution_profile(task_type, operation, prompt, context, quality)
     candidates, rows = ranked_candidates(
         db, task_type, quality, prompt, max_output_tokens, max_cost_usd,
-        force_route_code, context=context, operation=operation,
+        force_route_code, context=context, operation=operation, allow_disabled_test=allow_disabled_test,
     )
     if force_route_code:
         reason = "Vynucená route pro diagnostiku."
     elif candidates:
         top = candidates[0]
         reason = (
-            f"Router 2.3 zvolil {top.route.code} před prvním provider voláním: "
+            f"Router 2.4 zvolil {top.route.code} před prvním provider voláním: "
             f"režim {execution['mode']}, operation-fit {top.details.get('operation_fit')}, "
             f"skóre {top.score:.2f}, odhad ${top.estimated_cost_usd:.8f}."
             if top.estimated_cost_usd is not None else
-            f"Router 2.3 zvolil {top.route.code} před prvním provider voláním: "
+            f"Router 2.4 zvolil {top.route.code} před prvním provider voláním: "
             f"režim {execution['mode']}, operation-fit {top.details.get('operation_fit')}, skóre {top.score:.2f}."
         )
     else:

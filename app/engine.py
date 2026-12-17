@@ -23,7 +23,8 @@ from app.multimodal import (
     available_image_generation_providers, generate_image_with_provider, understand_image,
     image_generation_request_parameters, image_request_cost_estimate,
 )
-from app.provider_guard import classify_provider_exception, mark_provider_failure, clear_provider_guard, provider_guard_state
+from app.provider_guard import (classify_provider_exception, mark_provider_failure, clear_provider_guard, provider_guard_state,
+                                is_route_failure, mark_route_failure, route_guard_state, clear_route_guard)
 from app.admin_alerts import add_admin_alert
 
 
@@ -134,6 +135,7 @@ def create_job(db, req: EngineRequest, job_id=None, claim_sync=False) -> Job:
 
 def _provider_context(job: Job) -> tuple[dict, dict | None]:
     context = _load_json(job.context_payload, {})
+    context.pop("_engine_reasoning_plan", None)  # only the server selects provider parameters
     input_data = _load_json(job.input_data_payload, {})
     contract = _load_json(job.output_contract_payload, None)
     if input_data:
@@ -687,7 +689,7 @@ def _add_failover_success_alert(db, job: Job, primary_provider: str, final_provi
     )
 
 
-def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
+def execute_job(db, job: Job, force_route_code: str | None = None, *, allow_disabled_test=False) -> Job:
     """Execute one routed task with bounded cross-provider failover.
 
     Router still chooses one primary model before execution. We never call
@@ -698,6 +700,7 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
     generally do not produce a usable paid result. Invalid content is capped at
     two content attempts to prevent cost runaway.
     """
+    allow_disabled_test = bool(allow_disabled_test and force_route_code and job.source == "admin-model-test")
     s = get_settings()
     prompt = job.prompt_payload or ""
     context, contract = _provider_context(job)
@@ -830,6 +833,7 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
         trace = inspect_routes(
             db, job.task_type, job.quality, prompt, job.max_output_tokens,
             remaining_budget, force_route_code, context=context, operation=job.operation,
+            allow_disabled_test=allow_disabled_test,
         )
     except Exception as exc:
         try:
@@ -840,7 +844,7 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
             "task_type": job.task_type,
             "operation": job.operation,
             "quality": job.quality,
-            "policy": "Router 2.3 primary selection; diagnostics unavailable, execution continued",
+            "policy": "Router 2.4 primary selection; diagnostics unavailable, execution continued",
             "selection_reason": "Routing diagnostics were unavailable; static routing knowledge remained active.",
             "routes": [],
             "ordered_candidates": [],
@@ -866,7 +870,7 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
         candidates = route_candidates(
             db, job.task_type, job.quality, prompt, job.max_output_tokens,
             remaining_budget, force_route_code=force_route_code,
-            context=context, operation=job.operation,
+            context=context, operation=job.operation, allow_disabled_test=allow_disabled_test,
         )
     except Exception as exc:
         return fail_job_safely(
@@ -927,6 +931,19 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
             break
         r = selected.route
 
+        # Candidate selection is not a permanent entitlement: a model may have
+        # been disabled by the administrator while an earlier attempt ran.
+        from app.models import ModelRoute
+        live_route = db.get(ModelRoute, r.id, populate_existing=True)
+        if live_route is None or (not allow_disabled_test and (
+                not live_route.enabled or live_route.verification_state in {"pending", "failed", "testing"})):
+            attempts_trace.append({"route": r.code, "status": "route_deactivated"})
+            continue
+        r = live_route
+        if r.provider != "mock" and not (r.input_usd_per_million > 0 or r.output_usd_per_million > 0):
+            attempts_trace.append({"route": r.code, "status": "price_unknown"})
+            continue
+
         # Re-check the provider guard because a previous attempt in this same
         # request may just have opened it, or another Passenger process may have.
         live_guard = provider_guard_state(db, r.provider)
@@ -940,9 +957,15 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
             })
             continue
 
+        if not force_route_code and route_guard_state(db, r.code).get("state") == "open":
+            attempts_trace.append({"route": r.code, "status": "route_guard_skipped"})
+            continue
+
         if job.max_cost_usd is not None:
             from app.cost_accounting import conservative_preflight_estimate
             ceiling = conservative_preflight_estimate(r, prompt, context, job.max_output_tokens)
+            if r.provider == "mock" and force_route_code == r.code:
+                ceiling = 0.0
             projected = total_cost + ceiling if ceiling is not None else None
             if projected is None or projected > float(job.max_cost_usd):
                 last_errors.append("preflight_budget_exceeded_or_unknown_tariff")
@@ -980,8 +1003,15 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
             trace["fallback_used"] = True
             trace["recovery_route"] = r.code
 
+        plan = {}
         try:
-            result = provider.generate(r.model_name, prompt, context, job.max_output_tokens)
+            from app.model_policy import reasoning_plan
+            from app.routing_knowledge import build_execution_profile
+            plan = reasoning_plan(r, build_execution_profile(job.task_type, job.operation, prompt, context, job.quality),
+                                  job.max_output_tokens, structured=structured)
+            provider_context = dict(context, _engine_reasoning_plan=plan)
+            trace["reasoning"] = plan
+            result = provider.generate(r.model_name, prompt, provider_context, job.max_output_tokens)
             latency = int((time.perf_counter() - started) * 1000)
             actual_cost = _actual_cost(r, result.input_tokens, result.output_tokens)
             total_input_tokens += int(result.input_tokens or 0)
@@ -1005,9 +1035,11 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
                     "status": "success",
                     "latency_ms": latency,
                     "repaired": bool(validation_meta.get("repaired")),
+                    "reasoning": plan,
                     "cost_usd": actual_cost,
                 })
                 clear_provider_guard(db, r.provider)
+                clear_route_guard(db, r.code)
                 job.status = "completed"
                 job.error = None
                 job.selected_route_code = r.code
@@ -1067,6 +1099,7 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
                 "provider": r.provider,
                 "model": r.model_name,
                 "status": "invalid_output",
+                "reasoning": plan,
                 "latency_ms": latency,
                 "cost_usd": actual_cost,
                 "validation_errors": errors[:6],
@@ -1083,7 +1116,10 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
         except Exception as exc:
             latency = int((time.perf_counter() - started) * 1000)
             failure = classify_provider_exception(r.provider, exc)
-            guard = mark_provider_failure(db, failure)
+            # A diagnostic test of a disabled model must never suspend
+            # customer traffic on the rest of the same provider.
+            route_failure = allow_disabled_test or is_route_failure(failure)
+            guard = mark_route_failure(db, r.code, failure) if route_failure else mark_provider_failure(db, failure)
             err = f"{failure.category}: {failure.technical_detail[:500]}"
             attempt.status = "failed"
             attempt.latency_ms = latency
@@ -1097,11 +1133,13 @@ def execute_job(db, job: Job, force_route_code: str | None = None) -> Job:
                 "latency_ms": latency,
                 "failure_category": failure.category,
                 "status_code": failure.status_code,
-                "provider_guard": guard,
+                "reasoning": plan,
+                "route_guard" if route_failure else "provider_guard": guard,
             })
             recovery_trigger = f"provider_failure:{failure.category}"
             trace["recovery_trigger"] = recovery_trigger
-            _add_provider_failure_alert(db, job, failure, guard)
+            if not route_failure:
+                _add_provider_failure_alert(db, job, failure, guard)
             db.commit()
             invalidate_performance_cache(r.code, job.task_type, job.operation)
             if force_route_code:

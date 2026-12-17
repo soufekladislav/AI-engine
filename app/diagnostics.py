@@ -19,7 +19,7 @@ from app.provider_guard import all_provider_guards
 from app.admin_alerts import list_admin_alerts
 from app.fresh_key import provider_status
 
-VERSION = '0.8.22'
+VERSION = '0.8.23'
 EXTS = {'.py', '.html', '.css', '.js', '.json', '.md', '.txt', '.ini'}
 EXCLUDED = {'.env', '.db', '.sqlite', '.sqlite3', 'stderr.log', 'stdout.log', '.htaccess'}
 MAX_FILE = 300_000
@@ -138,7 +138,10 @@ def report(db, include_jobs=True):
                     'enabled':r.enabled, 'quality':r.quality, 'priority':r.priority,
                     'capabilities':r.capabilities, 'input_usd_per_million':r.input_usd_per_million,
                     'output_usd_per_million':r.output_usd_per_million,
-                    'routing_profile': effective_model_profile(r)} for r in routes],
+                    'routing_profile': effective_model_profile(r),
+                    'reasoning_profile': r.reasoning_profile or 'auto',
+                    'verification_state': r.verification_state or 'legacy',
+                    'verified_at': r.verified_at.isoformat() if r.verified_at else None} for r in routes],
         'capability_definitions': [{'code':c.code, 'label':c.label, 'description':c.description,
                                     'enabled': (
                                         bool(media_caps.get('image_generation',{}).get('openai')) if c.code == 'image_generation' else
@@ -148,10 +151,11 @@ def report(db, include_jobs=True):
                                     'match_phrases':_safe_json(c.phrases_json, [])}
                                    for c in db.scalars(select(CapabilityDefinition)).all()],
         'media_capabilities': media_caps,
-        'router': {'version': '2.3.0', 'normal_single_shot': True, 'structured_recovery': True,
+        'router': {'version': '2.4.0', 'normal_single_shot': True, 'structured_recovery': True,
                    'provider_failover': True, 'max_provider_failover_calls': 4,
                    'max_invalid_content_attempts': 2, 'provider_guard': True, 'circuit_breaker': True,
                    'fail_safe_history': True, 'default_quality': 'auto',
+                   'contextual_intent': True, 'adaptive_reasoning': True, 'dynamic_model_registry': True,
                    'policy': 'text: one primary route with bounded failover; media: operation-first dispatch to capability-specific adapters only'},
         'runtime_settings': {r.key: r.value for r in db.scalars(select(RuntimeSetting)).all()
                              if r.key in {'queue_paused'}},

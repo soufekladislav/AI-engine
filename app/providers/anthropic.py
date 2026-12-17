@@ -16,11 +16,13 @@ class AnthropicProvider:
 
     def generate(self, model: str, prompt: str, context: dict, max_output_tokens: int) -> ProviderResult:
         from app.providers.messages import provider_messages
+        from app.model_policy import provider_reasoning_params
         instruction, conversation = provider_messages(prompt, context)
         body = {'model': model, 'max_tokens': max_output_tokens,
                 'messages': conversation}
         if instruction:
             body['system'] = instruction
+        body.update(provider_reasoning_params(self.name, model, context, max_output_tokens))
         with httpx.Client(timeout=120.0) as client:
             r = client.post(
                 f"{self.base_url}/messages",

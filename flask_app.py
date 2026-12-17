@@ -14,7 +14,7 @@ from pathlib import Path
 
 from flask import Flask, Response, jsonify, redirect, render_template, request, session, g, flash
 from pydantic import ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from app.config import get_settings
 from app.db import Base, SessionLocal, engine
@@ -35,7 +35,6 @@ from app.multimodal import (
 )
 from app.providers import build_providers
 from app.router import route_candidates
-from app.routing_knowledge import profile_json_for_admin, normalize_route_profile
 from app.schemas import EngineRequest, JobFeedbackRequest
 from app.output_contracts import resolve_contract, contract_public_metadata
 from app.seed import seed_defaults
@@ -438,7 +437,7 @@ def health():
         "ok": True,
         "service": "fresh-ai-engine",
         "version": VERSION + "-cpanel-wsgi",
-        "router": "2.3.0-media-dispatch",
+        "router": "2.4.0-adaptive",
         "default_quality": "auto",
         "structured_recovery": True,
         "provider_failover": True,
@@ -1744,46 +1743,146 @@ def admin_routing_analytics():
         )
 
 
+def _model_registry_page(db, *, error=None, submitted=None, edit_id=None, adding=False, status=200):
+    from app.model_policy import MODEL_PRESETS, PROFILE_LABELS, PROFILES_BY_PROVIDER, effective_reasoning_profile
+    from app.model_admin import route_revision, TEST_BUDGET_USD
+    from app.provider_guard import provider_guard_state, route_guard_state
+    from app.cost_models import ProviderTariffVersion
+    rows = db.scalars(select(ModelRoute).order_by(ModelRoute.provider, ModelRoute.enabled.desc(),
+                                                  ModelRoute.priority.desc(), ModelRoute.code)).all()
+    providers = build_providers()
+    availability = {name: provider.available() for name, provider in providers.items()}
+    tariffs = {}
+    for tariff in db.scalars(select(ProviderTariffVersion).where(ProviderTariffVersion.modality == "text")
+                             .order_by(ProviderTariffVersion.id.desc())).all():
+        prices = safe_json_loads(tariff.pricing_json, {})
+        key = (tariff.provider, tariff.model_name, prices.get("input_usd_per_million"), prices.get("output_usd_per_million"))
+        tariffs.setdefault(key, tariff)
+    if not session.get("admin_models_csrf"):
+        session["admin_models_csrf"] = secrets.token_urlsafe(32)
+    return render_template("models.html", models=rows, availability=availability,
+        profiles=PROFILE_LABELS, profiles_by_provider=PROFILES_BY_PROVIDER,
+        presets=MODEL_PRESETS, csrf=session["admin_models_csrf"],
+        revision={row.id: route_revision(row) for row in rows},
+        effective_profiles={row.id: effective_reasoning_profile(row.provider, row.model_name, row.reasoning_profile) for row in rows},
+        route_guards={row.id: route_guard_state(db, row.code) for row in rows},
+        provider_guards={name: provider_guard_state(db, name) for name in providers},
+        tariffs={row.id: tariffs.get((row.provider, row.model_name, row.input_usd_per_million, row.output_usd_per_million)) for row in rows},
+        error=error, submitted=submitted or {}, edit_id=edit_id, adding=adding,
+        test_budget=TEST_BUDGET_USD), status
+
+
+def _model_registry_csrf_ok():
+    expected = session.get("admin_models_csrf") or ""
+    actual = request.form.get("csrf") or ""
+    return bool(expected and secrets.compare_digest(expected, actual))
+
+
 @app.get("/admin/models")
 @require_admin
 def admin_models():
-    providers = build_providers()
     with SessionLocal() as db:
-        rows = db.scalars(select(ModelRoute).order_by(ModelRoute.provider, ModelRoute.priority.desc())).all()
-        availability = {name: provider.available() for name, provider in providers.items()}
-        profiles = {row.id: profile_json_for_admin(row) for row in rows}
-        return render_template("models.html", models=rows, availability=availability, routing_profiles=profiles)
+        return _model_registry_page(db)
+
+
+@app.post("/admin/models/create")
+@require_admin
+def admin_create_model():
+    from app.model_admin import create_route
+    if not _model_registry_csrf_ok():
+        return Response("Neplatný formulář. Obnov stránku.", 403)
+    with SessionLocal() as db:
+        try:
+            row = create_route(db, request.form)
+            db.commit()
+            flash(f"Model {row.model_name} uložen jako neaktivní. Nyní jej ověř.", "success")
+        except (ValueError, IntegrityError) as exc:
+            db.rollback()
+            return _model_registry_page(db, error=str(exc) if isinstance(exc, ValueError) else "Model již existuje.",
+                submitted=request.form, adding=True, status=422)
+    return redirect("/admin/models", code=303)
 
 
 @app.post("/admin/models/<int:model_id>/update")
 @require_admin
 def admin_update_model(model_id: int):
+    from app.model_admin import update_route
+    from app.routing_knowledge import invalidate_performance_cache
+    if not _model_registry_csrf_ok():
+        return Response("Neplatný formulář. Obnov stránku.", 403)
     with SessionLocal() as db:
-        row = db.get(ModelRoute, model_id)
-        if row:
-            from app.cost_accounting import snapshot_route_price
-            snapshot_route_price(db, row)
-            row.enabled = request.form.get("enabled") == "on"
-            row.quality = max(1, min(5, int(request.form.get("quality", row.quality))))
-            row.priority = int(request.form.get("priority", row.priority))
-            row.capabilities = request.form.get("capabilities", row.capabilities)
-            row.input_usd_per_million = max(0.0, float(request.form.get("input_price", row.input_usd_per_million)))
-            row.output_usd_per_million = max(0.0, float(request.form.get("output_price", row.output_usd_per_million)))
-            profile_text = (request.form.get("routing_profile_json") or "").strip()
-            if profile_text:
-                try:
-                    parsed_profile = json.loads(profile_text)
-                    normalized_profile = normalize_route_profile(parsed_profile)
-                    if not normalized_profile:
-                        raise ValueError("profil neobsahuje známé dovednosti")
-                    row.routing_profile_json = json.dumps(normalized_profile, ensure_ascii=False, separators=(",", ":"))
-                except Exception as exc:
-                    flash("Routing profil nebyl uložen: " + str(exc), "error")
-                    return redirect("/admin/models", code=303)
-            else:
-                row.routing_profile_json = None
-            snapshot_route_price(db, row)
+        row = db.scalar(select(ModelRoute).where(ModelRoute.id == model_id).with_for_update())
+        if row is None:
+            return Response("Model nenalezen.", 404)
+        try:
+            update_route(db, row, request.form)
             db.commit()
+            invalidate_performance_cache(row.code)
+            flash(f"Nastavení modelu {row.model_name} uloženo.", "success")
+        except ValueError as exc:
+            db.rollback()
+            return _model_registry_page(db, error=str(exc), submitted=request.form, edit_id=model_id, status=422)
+    return redirect("/admin/models", code=303)
+
+
+@app.post("/admin/models/<int:model_id>/verify")
+@require_admin
+def admin_verify_model(model_id: int):
+    from app.model_admin import route_revision, TEST_BUDGET_USD, TEST_MAX_TOKENS
+    if not _model_registry_csrf_ok():
+        return Response("Neplatný formulář. Obnov stránku.", 403)
+    with SessionLocal() as db:
+        # Serialize verify claims across Passenger workers. SQLite has no
+        # row-level FOR UPDATE, so acquire its write lock explicitly.
+        if db.get_bind().dialect.name == "sqlite":
+            db.execute(update(ModelRoute).where(ModelRoute.id == model_id).values(id=ModelRoute.id, updated_at=ModelRoute.updated_at))
+        row = db.scalar(select(ModelRoute).where(ModelRoute.id == model_id).with_for_update())
+        if row is None:
+            return Response("Model nenalezen.", 404)
+        if row.enabled or row.provider == "mock" or request.form.get("revision") != route_revision(row):
+            return _model_registry_page(db, error="Ověření je určeno pro neaktivní model. Obnov stránku.",
+                                        status=409)
+        if row.verification_state == "testing":
+            started_at = row.updated_at
+            if started_at and started_at.tzinfo is None:
+                started_at = started_at.replace(tzinfo=timezone.utc)
+            if started_at and datetime.now(timezone.utc) - started_at < timedelta(minutes=5):
+                return _model_registry_page(db, error="Ověření tohoto modelu už probíhá.", status=409)
+        provider = build_providers().get(row.provider)
+        if not provider or not provider.available():
+            return _model_registry_page(db, error="Nejdříve nastav API klíč poskytovatele.", status=422)
+        row.verification_state = "testing"
+        row.verified_at = None
+        row.updated_at = datetime.now(timezone.utc)
+        db.commit()
+        db.refresh(row)
+        before = route_revision(row)
+        req = EngineRequest(source="admin-model-test", task_type="chat", quality="best",
+                            prompt="Odpověz jediným slovem: OK",
+                            max_output_tokens=TEST_MAX_TOKENS, max_cost_usd=TEST_BUDGET_USD)
+        job = create_job(db, req, claim_sync=True)
+        try:
+            job = execute_job(db, job, force_route_code=row.code, allow_disabled_test=True)
+        except Exception as exc:
+            job = fail_job_safely(db, job, "model_verification_failed", exc)
+        # A nonempty but unusable response is not a successful model test.
+        job_id = job.id
+        completed = (job.status == "completed" and job.result_validated and
+                     (getattr(job, "_fresh_output", "") or "").strip().upper() == "OK"
+                     and job.selected_route_code == row.code and job.estimated_cost_usd <= TEST_BUDGET_USD)
+        db.rollback()
+        row = db.scalar(select(ModelRoute).where(ModelRoute.id == model_id).with_for_update()
+                        .execution_options(populate_existing=True))
+        if row and route_revision(row) == before:
+            row.verification_state = "passed" if completed else "failed"
+            row.verified_at = datetime.now(timezone.utc) if completed else None
+            db.commit()
+            flash("Model ověřen. Nyní jej můžeš aktivovat." if completed else
+                  "Ověření se nezdařilo. Zkontroluj cenu, API přístup a detail testu.", "success" if completed else "error")
+        else:
+            db.rollback()
+            flash("Během testu se změnila konfigurace. Ověření zopakuj.", "error")
+        flash("Detail testu: " + job_id, "model_test")
     return redirect("/admin/models", code=303)
 
 

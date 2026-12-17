@@ -1,4 +1,4 @@
-"""Fresh AI Engine Router 2.3: deterministic primary selection with provider failover guards.
+"""Fresh AI Engine Router 2.4: deterministic primary selection with provider failover guards.
 
 The router is intentionally local. It does not call one model to decide which
 other model to use and it does not probe providers until one works. It ranks
@@ -16,7 +16,9 @@ from sqlalchemy import select
 from app.models import ModelRoute
 from app.providers import build_providers
 from app.capabilities import known_types, MEDIA_CAPABILITIES
-from app.provider_guard import provider_guard_state
+from app.provider_guard import provider_guard_state, route_guard_state
+from app.model_policy import reasoning_plan
+from app.cost_accounting import conservative_preflight_estimate
 from app.routing_knowledge import (
     TEXT_TASKS,
     build_execution_profile,
@@ -92,18 +94,23 @@ def estimate_tokens(text):
     return max(1, int(len(text) / 3.5))
 
 
-def estimate_cost(route, prompt, max_output_tokens, context=None):
+def estimate_cost(route, prompt, max_output_tokens, context=None, plan=None):
     if route.input_usd_per_million <= 0 and route.output_usd_per_million <= 0:
         return None  # unknown price is not a free model
     inp = estimate_tokens(prompt)
     if context:
         inp += estimate_tokens(json.dumps(context, ensure_ascii=False, separators=(",", ":")))
     expected_out = min(max_output_tokens, max(160, min(1000, int(inp * 0.8))))
+    if plan and plan.get("effort") in {"low", "medium", "high"}:
+        # Reserve a portion of the existing output budget for reasoning. Actual
+        # billed usage is still taken from provider response, not this estimate.
+        fraction = {"low": .25, "medium": .5, "high": .75}[plan["effort"]]
+        expected_out = min(max_output_tokens, expected_out + int(max_output_tokens * fraction))
     return (inp * route.input_usd_per_million + expected_out * route.output_usd_per_million) / 1_000_000
 
 
 def ranked_candidates(db, task_type, quality, prompt, max_output_tokens, max_cost_usd,
-                      force_route_code=None, context=None, operation=None):
+                      force_route_code=None, context=None, operation=None, allow_disabled_test=False):
     providers = build_providers()
     task = (task_type or "general").strip().lower()
     known = KNOWN_TASK_TYPES | known_types(db)
@@ -115,15 +122,24 @@ def ranked_candidates(db, task_type, quality, prompt, max_output_tokens, max_cos
     for route in db.scalars(select(ModelRoute).order_by(ModelRoute.priority.desc())).all():
         provider = providers.get(route.provider)
         cap_score, cap_reason = capability_fit(route, task)
-        cost = estimate_cost(route, prompt, max_output_tokens, context=context)
+        plan = reasoning_plan(route, execution, max_output_tokens,
+                              structured=((context or {}).get("_engine_output_contract") or {}).get("type") == "json")
+        cost = estimate_cost(route, prompt, max_output_tokens, context=context, plan=plan)
+        ceiling = conservative_preflight_estimate(route, prompt, context or {}, max_output_tokens) if max_cost_usd is not None else None
         profile = effective_model_profile(route)
         history = observed_performance(db, route.code, task, operation)
         circuit = _structured_circuit_state(history, context)
         provider_guard = provider_guard_state(db, route.provider)
+        route_guard = route_guard_state(db, route.code)
         reasons = []
+        test_override = allow_disabled_test and force_route_code == route.code
 
-        if not route.enabled:
+        if not route.enabled and not test_override:
             reasons.append("route_disabled")
+        if route.verification_state in {"pending", "failed", "testing"} and not test_override:
+            reasons.append("route_not_verified")
+        if route_guard.get("state") == "open" and not force_route_code:
+            reasons.append("route_guard_open")
         if provider is None:
             reasons.append("provider_unsupported")
         elif not provider.available():
@@ -145,10 +161,14 @@ def ranked_candidates(db, task_type, quality, prompt, max_output_tokens, max_cos
             reasons.append("structured_output_circuit_open")
         if route.quality < min_quality and not force_route_code:
             reasons.append("quality_below_required_profile")
+        if cost is None and route.provider != "mock":
+            reasons.append("price_unknown")
         if max_cost_usd is not None:
-            if cost is None and not force_route_code:
+            if ceiling is None and route.provider == "mock" and force_route_code == route.code:
+                pass  # the local mock has no provider charge
+            elif ceiling is None:
                 reasons.append("price_unknown_for_budget")
-            elif cost is not None and cost > max_cost_usd:
+            elif ceiling > max_cost_usd:
                 reasons.append("budget_exceeded")
 
         fit = fit_score(profile, execution["requirements"], cap_score)
@@ -163,6 +183,8 @@ def ranked_candidates(db, task_type, quality, prompt, max_output_tokens, max_cos
             "exclusions": reasons,
             "estimated_cost_usd": cost,
             "price_known": cost is not None,
+            "preflight_ceiling_usd": ceiling,
+            "reasoning": plan,
             "quality": route.quality,
             "priority": route.priority,
             "capability_fit": round(cap_score, 3),
@@ -172,6 +194,7 @@ def ranked_candidates(db, task_type, quality, prompt, max_output_tokens, max_cos
             "observed_performance": history,
             "circuit_breaker": circuit,
             "provider_guard": provider_guard,
+            "route_guard": route_guard,
             "score": None,
             "score_components": {},
         }
@@ -230,9 +253,9 @@ def ranked_candidates(db, task_type, quality, prompt, max_output_tokens, max_cos
 
 
 def route_candidates(db, task_type, quality, prompt, max_output_tokens, max_cost_usd,
-                     force_route_code=None, context=None, operation=None):
+                     force_route_code=None, context=None, operation=None, allow_disabled_test=False):
     candidates, _ = ranked_candidates(
         db, task_type, quality, prompt, max_output_tokens, max_cost_usd,
-        force_route_code, context, operation,
+        force_route_code, context, operation, allow_disabled_test,
     )
     return candidates

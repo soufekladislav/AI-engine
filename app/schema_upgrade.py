@@ -98,6 +98,24 @@ def ensure_schema_upgrades(engine):
                     raise
 
 
+    # v0.8.23: nullable fields preserve all legacy active model routes and
+    # their price/performance history. Newly managed routes require verification.
+    if 'model_routes' in set(inspect(engine).get_table_names()):
+        columns = {c['name'] for c in inspect(engine).get_columns('model_routes')}
+        for name, definition in {
+            'reasoning_profile': 'VARCHAR(40) NULL',
+            'verification_state': 'VARCHAR(20) NULL',
+            'verified_at': 'DATETIME NULL',
+        }.items():
+            if name in columns:
+                continue
+            try:
+                with engine.begin() as conn:
+                    conn.execute(text(f'ALTER TABLE model_routes ADD COLUMN {name} {definition}'))
+            except SQLAlchemyError:
+                if name not in {c['name'] for c in inspect(engine).get_columns('model_routes')}:
+                    raise
+
     # v0.5.9: Router 2.0 traces and application payloads can legitimately exceed
     # MySQL TEXT (64 KiB).  Truncated JSON caused JSONDecodeError and HTTP 500.
     # Widen only on MySQL/MariaDB; other supported dialects already have an

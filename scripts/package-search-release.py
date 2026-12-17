@@ -8,6 +8,16 @@ files += ["app/media_api.py","app/media_queue.py","app/media_config.py","app/med
           "app/templates/account_settings.html","app/templates/account_login.html","app/static/customer-ux.css",
           "app/static/library/fresh-design/v1/tokens.css","requirements.txt","docs-fresh-media-pilot.md",
           "docs-fresh-media-workflow.md","docs-account-ux-47.md"]
+# 0.8.23: model registry, routing policy, provider adapters and additive
+# model_routes migration. Keep the existing cumulative overlay intact.
+files += ["app/model_admin.py", "app/model_policy.py", "app/routing_intent.py",
+          "app/router.py", "app/routing_trace.py", "app/routing_knowledge.py",
+          "app/capabilities.py", "app/provider_guard.py",
+          "app/providers/anthropic.py", "app/providers/gemini.py",
+          "app/schema_upgrade.py", "fresh-ai-engine-schema.sql",
+          "app/static/fresh-ai-engine-schema.sql", "app/templates/models.html",
+          "app/templates/job_detail.html", "app/static/admin-ux.css",
+          "docs-adaptive-router-56.md"]
 assert len(files) == len(set(files))
 version=re.search(r"^VERSION = ['\"]([^'\"]+)['\"]",(root/"app/diagnostics.py").read_text(),re.M).group(1)
 assert re.fullmatch(r"\d+\.\d+\.\d+",version)
