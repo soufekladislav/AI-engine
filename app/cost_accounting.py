@@ -64,11 +64,11 @@ def _snapshot(db, provider, model, modality, pricing, source):
         return row
 
 
-def snapshot_route_price(db, route):
+def snapshot_route_price(db, route, source="operator_configured"):
     return _snapshot(db, route.provider, route.model_name, 'text', {
         'input_usd_per_million': float(route.input_usd_per_million),
         'output_usd_per_million': float(route.output_usd_per_million),
-    }, 'operator_configured')
+    }, source)
 
 
 def media_tariff(db, provider, model):

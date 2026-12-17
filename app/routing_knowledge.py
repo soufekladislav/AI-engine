@@ -355,7 +355,7 @@ def observed_performance(db, route_code: str, task_type: str, operation: str | N
         stmt = (
             select(JobAttempt.status, JobAttempt.latency_ms, JobAttempt.estimated_cost_usd, JobAttempt.created_at)
             .join(Job, JobAttempt.job_id == Job.id)
-            .where(JobAttempt.route_code == route_code)
+            .where(JobAttempt.route_code == route_code, Job.source != "admin-model-test")
         )
         if operation:
             stmt = stmt.where(Job.operation == operation)
@@ -396,7 +396,7 @@ def observed_performance(db, route_code: str, task_type: str, operation: str | N
         fstmt = (
             select(JobFeedback.outcome)
             .join(Job, JobFeedback.job_id == Job.id)
-            .where(Job.selected_route_code == route_code)
+            .where(Job.selected_route_code == route_code, Job.source != "admin-model-test")
         )
         if operation:
             fstmt = fstmt.where(Job.operation == operation)

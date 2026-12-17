@@ -70,6 +70,19 @@ def process_batch(max_jobs: int | None = None) -> int:
             except Exception as exc:
                 fail_job_safely(db, job, "worker_internal_error", exc, {"provider_calls": 0})
             processed += 1
+    # Existing queue worker: at most one read-only catalog request and one
+    # explicitly authorised verification per tick. No background threads.
+    from app.model_catalog import sync_one, run_one_verification
+    from sqlalchemy.exc import SQLAlchemyError
+    with SessionLocal() as db:
+        try:
+            if not is_queue_paused(db):
+                if not run_one_verification(db):
+                    sync_one(db)
+        except (SQLAlchemyError, OSError):
+            db.rollback()
+            # Auxiliary catalog maintenance must not break production processing.
+            print("Model catalog maintenance deferred")
     return processed
 
 

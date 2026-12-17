@@ -13,11 +13,12 @@ from datetime import datetime, timezone
 
 from sqlalchemy import select
 
-from app.models import ModelRoute
+from app.models import ModelRoute, RuntimeSetting
 from app.providers import build_providers
 from app.capabilities import known_types, MEDIA_CAPABILITIES
 from app.provider_guard import provider_guard_state, route_guard_state
 from app.model_policy import reasoning_plan
+from app.model_catalog import retired_for_provider, read as read_catalog_state
 from app.cost_accounting import conservative_preflight_estimate
 from app.routing_knowledge import (
     TEXT_TASKS,
@@ -118,6 +119,7 @@ def ranked_candidates(db, task_type, quality, prompt, max_output_tokens, max_cos
     mode = execution["mode"]
     min_quality = int(execution["minimum_quality"])
     prelim, rows = [], []
+    lifecycle_overrides = {name: read_catalog_state(db.get(RuntimeSetting, f"model_catalog:life:{name}")) for name in providers if name != "mock"}
 
     for route in db.scalars(select(ModelRoute).order_by(ModelRoute.priority.desc())).all():
         provider = providers.get(route.provider)
@@ -137,6 +139,8 @@ def ranked_candidates(db, task_type, quality, prompt, max_output_tokens, max_cos
             reasons.append("coding_provider_mismatch")
         test_override = allow_disabled_test and force_route_code == route.code
 
+        if retired_for_provider(route.provider, route.model_name, provider, manual_entries=lifecycle_overrides.get(route.provider, {})):
+            reasons.append("provider_model_retired")
         if not route.enabled and not test_override:
             reasons.append("route_disabled")
         if route.verification_state in {"pending", "failed", "testing"} and not test_override:

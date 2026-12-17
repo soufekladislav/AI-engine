@@ -1745,10 +1745,11 @@ def admin_routing_analytics():
 
 
 def _model_registry_page(db, *, error=None, submitted=None, edit_id=None, adding=False, status=200):
-    from app.model_policy import MODEL_PRESETS, PROFILE_LABELS, PROFILES_BY_PROVIDER, effective_reasoning_profile
+    from app.model_policy import PROFILE_LABELS, PROFILES_BY_PROVIDER, effective_reasoning_profile
     from app.model_admin import route_revision, TEST_BUDGET_USD
     from app.provider_guard import provider_guard_state, route_guard_state
     from app.cost_models import ProviderTariffVersion
+    from app.model_catalog import view as catalog_view, metrics, retired_for_provider, PRICE_URLS, EOL_URLS, LIMIT_BULK, REVIEWED
     rows = db.scalars(select(ModelRoute).order_by(ModelRoute.provider, ModelRoute.enabled.desc(),
                                                   ModelRoute.priority.desc(), ModelRoute.code)).all()
     providers = build_providers()
@@ -1761,9 +1762,13 @@ def _model_registry_page(db, *, error=None, submitted=None, edit_id=None, adding
         tariffs.setdefault(key, tariff)
     if not session.get("admin_models_csrf"):
         session["admin_models_csrf"] = secrets.token_urlsafe(32)
+    catalog = catalog_view(db, rows)
     return render_template("models.html", models=rows, availability=availability,
+        catalog=catalog, metrics=metrics(db), price_urls=PRICE_URLS, eol_urls=EOL_URLS,
+        reviewed=REVIEWED, bulk_limit=LIMIT_BULK,
+        retired={row.id: retired_for_provider(row.provider,row.model_name,providers.get(row.provider),db=db) for row in rows},
         profiles=PROFILE_LABELS, profiles_by_provider=PROFILES_BY_PROVIDER,
-        presets=MODEL_PRESETS, csrf=session["admin_models_csrf"],
+        presets=list(catalog["reference"].values()), csrf=session["admin_models_csrf"],
         revision={row.id: route_revision(row) for row in rows},
         effective_profiles={row.id: effective_reasoning_profile(row.provider, row.model_name, row.reasoning_profile) for row in rows},
         route_guards={row.id: route_guard_state(db, row.code) for row in rows},
@@ -1829,61 +1834,152 @@ def admin_update_model(model_id: int):
 @app.post("/admin/models/<int:model_id>/verify")
 @require_admin
 def admin_verify_model(model_id: int):
-    from app.model_admin import route_revision, TEST_BUDGET_USD, TEST_MAX_TOKENS
+    from app.model_admin import verify_route
     if not _model_registry_csrf_ok():
         return Response("Neplatný formulář. Obnov stránku.", 403)
     with SessionLocal() as db:
-        # Serialize verify claims across Passenger workers. SQLite has no
-        # row-level FOR UPDATE, so acquire its write lock explicitly.
-        if db.get_bind().dialect.name == "sqlite":
-            db.execute(update(ModelRoute).where(ModelRoute.id == model_id).values(id=ModelRoute.id, updated_at=ModelRoute.updated_at))
+        status, message, job_id = verify_route(db, model_id, request.form.get("revision"), build_providers())
+        if not job_id:
+            db.rollback()
+            return _model_registry_page(db, error=message, status=status)
+        flash(message, "success" if status == 200 else "error")
+        flash("Detail testu: " + job_id, "model_test")
+    return redirect("/admin/models", code=303)
+
+
+@app.post("/admin/models/catalog/refresh")
+@require_admin
+def admin_refresh_model_catalog():
+    from app.model_catalog import request_refresh
+    if not _model_registry_csrf_ok():
+        return Response("Neplatný formulář. Obnov stránku.", 403)
+    with SessionLocal() as db:
+        request_refresh(db)
+    flash("Kontrola katalogu zařazena do stávající cron fronty.", "success")
+    return redirect("/admin/models", code=303)
+
+
+@app.post("/admin/models/catalog/acknowledge")
+@require_admin
+def admin_acknowledge_model_catalog():
+    from app.model_catalog import acknowledge_document
+    if not _model_registry_csrf_ok():
+        return Response("Neplatný formulář. Obnov stránku.", 403)
+    with SessionLocal() as db:
+        try:
+            acknowledge_document(db, request.form.get("provider"), request.form.get("kind"), request.form.get("digest"))
+        except ValueError as exc:
+            db.rollback()
+            return _model_registry_page(db, error=str(exc), status=422)
+    flash("Kontrola zdroje potvrzena. Ceny ani modely nebyly změněny.", "success")
+    return redirect("/admin/models", code=303)
+
+
+@app.post("/admin/models/catalog/import")
+@require_admin
+def admin_import_model_catalog():
+    from app.model_catalog import reference_catalog, retired_for_provider
+    from app.model_admin import create_route
+    if not _model_registry_csrf_ok():
+        return Response("Neplatný formulář. Obnov stránku.", 403)
+    count = 0
+    with SessionLocal() as db:
+        try:
+            providers = build_providers()
+            for pair, preset in reference_catalog().items():
+                if retired_for_provider(*pair, providers.get(pair[0]), db=db):
+                    continue
+                if not db.scalar(select(ModelRoute.id).where(ModelRoute.provider == pair[0], ModelRoute.model_name == pair[1])):
+                    create_route(db, preset, price_source="catalog_reference_" + preset["reviewed"])
+                    count += 1
+            db.commit()
+        except (ValueError, IntegrityError):
+            db.rollback()
+            return _model_registry_page(db, error="Katalog se mezitím změnil. Obnov stránku a zkus znovu.", status=409)
+    flash(f"Přidáno {count} neaktivních modelů. Ceny jsou referenční; před aktivací zkontroluj a ověř.", "success")
+    return redirect("/admin/models", code=303)
+
+
+@app.post("/admin/models/catalog/verify")
+@require_admin
+def admin_bulk_verify_models():
+    from app.model_catalog import queue_verifications
+    if not _model_registry_csrf_ok():
+        return Response("Neplatný formulář. Obnov stránku.", 403)
+    if request.form.get("confirm") != "on":
+        return Response("Potvrď odhadovaný rozpočet testů.", 422)
+    with SessionLocal() as db:
+        try:
+            ids = [int(value) for value in request.form.getlist("model_id")]
+            queue_verifications(db, ids, build_providers())
+        except (ValueError, TypeError) as exc:
+            db.rollback()
+            return _model_registry_page(db, error=str(exc), status=422)
+    flash("Ověření zařazeno. Cron provede postupně jeden test; aktivace zůstává ruční.", "success")
+    return redirect("/admin/models", code=303)
+
+
+@app.post("/admin/models/catalog/cancel-verification")
+@require_admin
+def admin_cancel_bulk_verification():
+    from app.model_catalog import cancel_pending
+    if not _model_registry_csrf_ok():
+        return Response("Neplatný formulář. Obnov stránku.", 403)
+    with SessionLocal() as db:
+        count = cancel_pending(db)
+    flash(f"Zrušeno {count} čekajících ověření. Již spuštěné volání doběhne.", "success")
+    return redirect("/admin/models", code=303)
+
+
+@app.post("/admin/models/<int:model_id>/lifecycle")
+@require_admin
+def admin_update_model_lifecycle(model_id):
+    from app.model_catalog import set_lifecycle_override
+    from app.model_admin import route_revision
+    if not _model_registry_csrf_ok():
+        return Response("Neplatný formulář. Obnov stránku.", 403)
+    if request.form.get("confirm") != "on":
+        return Response("Potvrď kontrolu oficiálního zdroje.", 422)
+    with SessionLocal() as db:
+        row = db.get(ModelRoute, model_id)
+        if row is None:
+            return Response("Model nenalezen.", 404)
+        if request.form.get("revision") != route_revision(row):
+            return _model_registry_page(db, error="Nastavení se změnilo. Obnov stránku.", status=409)
+        try:
+            set_lifecycle_override(db, row, request.form.get("kind"), request.form.get("date"), request.form.get("replacement"))
+        except ValueError as exc:
+            db.rollback()
+            return _model_registry_page(db, error=str(exc), status=422)
+    flash("Životní cyklus uložen. Náhradní model nebyl automaticky aktivován.", "success")
+    return redirect("/admin/models", code=303)
+
+
+@app.post("/admin/models/<int:model_id>/reference-price")
+@require_admin
+def admin_apply_reference_price(model_id):
+    from app.model_admin import update_route
+    from app.model_catalog import reference_catalog
+    from app.routing_knowledge import invalidate_performance_cache
+    if not _model_registry_csrf_ok():
+        return Response("Neplatný formulář. Obnov stránku.", 403)
+    with SessionLocal() as db:
         row = db.scalar(select(ModelRoute).where(ModelRoute.id == model_id).with_for_update())
         if row is None:
             return Response("Model nenalezen.", 404)
-        if row.enabled or row.provider == "mock" or request.form.get("revision") != route_revision(row):
-            return _model_registry_page(db, error="Ověření je určeno pro neaktivní model. Obnov stránku.",
-                                        status=409)
-        if row.verification_state == "testing":
-            started_at = row.updated_at
-            if started_at and started_at.tzinfo is None:
-                started_at = started_at.replace(tzinfo=timezone.utc)
-            if started_at and datetime.now(timezone.utc) - started_at < timedelta(minutes=5):
-                return _model_registry_page(db, error="Ověření tohoto modelu už probíhá.", status=409)
-        provider = build_providers().get(row.provider)
-        if not provider or not provider.available():
-            return _model_registry_page(db, error="Nejdříve nastav API klíč poskytovatele.", status=422)
-        row.verification_state = "testing"
-        row.verified_at = None
-        row.updated_at = datetime.now(timezone.utc)
-        db.commit()
-        db.refresh(row)
-        before = route_revision(row)
-        req = EngineRequest(source="admin-model-test", task_type="chat", quality="best",
-                            prompt="Odpověz jediným slovem: OK",
-                            max_output_tokens=TEST_MAX_TOKENS, max_cost_usd=TEST_BUDGET_USD)
-        job = create_job(db, req, claim_sync=True)
+        preset = reference_catalog().get((row.provider, row.model_name))
+        if not preset or request.form.get("price") != f"{preset['input_price']:g}/{preset['output_price']:g}":
+            return _model_registry_page(db, error="Referenční cena se změnila. Obnov stránku.", status=409)
         try:
-            job = execute_job(db, job, force_route_code=row.code, allow_disabled_test=True)
-        except Exception as exc:
-            job = fail_job_safely(db, job, "model_verification_failed", exc)
-        # A nonempty but unusable response is not a successful model test.
-        job_id = job.id
-        completed = (job.status == "completed" and job.result_validated and
-                     (getattr(job, "_fresh_output", "") or "").strip().upper() == "OK"
-                     and job.selected_route_code == row.code and job.estimated_cost_usd <= TEST_BUDGET_USD)
-        db.rollback()
-        row = db.scalar(select(ModelRoute).where(ModelRoute.id == model_id).with_for_update()
-                        .execution_options(populate_existing=True))
-        if row and route_revision(row) == before:
-            row.verification_state = "passed" if completed else "failed"
-            row.verified_at = datetime.now(timezone.utc) if completed else None
+            form = dict(revision=request.form.get("revision"), input_price=preset["input_price"],
+                        output_price=preset["output_price"], enabled="on" if row.enabled else "")
+            update_route(db, row, form, price_source="catalog_reference_" + preset["reviewed"])
             db.commit()
-            flash("Model ověřen. Nyní jej můžeš aktivovat." if completed else
-                  "Ověření se nezdařilo. Zkontroluj cenu, API přístup a detail testu.", "success" if completed else "error")
-        else:
+            invalidate_performance_cache(row.code)
+        except ValueError as exc:
             db.rollback()
-            flash("Během testu se změnila konfigurace. Ověření zopakuj.", "error")
-        flash("Detail testu: " + job_id, "model_test")
+            return _model_registry_page(db, error=str(exc), status=422)
+    flash("Referenční cena schválena. Historická vyúčtování zůstala zachována.", "success")
     return redirect("/admin/models", code=303)
 
 
