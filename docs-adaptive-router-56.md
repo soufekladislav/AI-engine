@@ -26,3 +26,9 @@
 - https://api-docs.deepseek.com/guides/thinking_mode/
 - https://platform.claude.com/docs/en/build-with-claude/effort
 - https://ai.google.dev/gemini-api/docs/thinking
+
+### 0.8.24 · Karel
+GET /v1/health vrací coding_provider_filter=true. Pro task_type=coding volitelný
+context.coding_provider omezí všechny kandidáty včetně záložních na zadaného
+poskytovatele. Pokud žádná trasa neprojde běžnými kontrolami, běh skončí chybou.
+Ostatní úlohy používají stávající výběr. Před pilotem ověř DeepSeek v administraci.

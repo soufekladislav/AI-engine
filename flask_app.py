@@ -438,6 +438,7 @@ def health():
         "service": "fresh-ai-engine",
         "version": VERSION + "-cpanel-wsgi",
         "router": "2.4.0-adaptive",
+        "coding_provider_filter": True,
         "default_quality": "auto",
         "structured_recovery": True,
         "provider_failover": True,
