@@ -24,6 +24,9 @@ class ModelRoute(Base):
     priority: Mapped[int] = mapped_column(Integer, default=50)  # larger = preferred
     capabilities: Mapped[str] = mapped_column(String(250), default="text,general,chat")
     routing_profile_json: Mapped[str | None] = mapped_column(Text().with_variant(LONGTEXT(), 'mysql'), nullable=True)
+    reasoning_profile: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    verification_state: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     input_usd_per_million: Mapped[float] = mapped_column(Float, default=0.0)
     output_usd_per_million: Mapped[float] = mapped_column(Float, default=0.0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

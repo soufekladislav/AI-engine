@@ -7,45 +7,59 @@
   <link rel="icon" href="https://www.freshcrackers.cz/wp-content/uploads/2023/10/Fresh-Crackers-Logo.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/library/fresh-design/v1/tokens.css?v=1.0.0">
   <link rel="stylesheet" href="/static/style.css?v=058">
+  <link rel="stylesheet" href="/static/customer-ux.css?v=1">
+  <link rel="stylesheet" href="/static/admin-ux.css?v=0.8.23">
+  {% block head %}{% endblock %}
 </head>
-<body>
+<body class="customer-shell admin-shell">
 <button class="mobile-nav-toggle" type="button" aria-controls="app-sidebar" aria-expanded="false" aria-label="Otevřít menu">☰</button>
 <div class="nav-backdrop" hidden></div>
 <aside id="app-sidebar">
-  <a class="brand brand-stacked" href="/admin"><img src="https://www.freshcrackers.cz/wp-content/uploads/2023/10/Fresh-Crackers-Logo.png" alt="Fresh Crackers"><small>Fresh AI Engine · Admin · v{{ engine_version }}</small></a>
-  <nav>
-    <a href="/admin">Přehled</a>
-    <a href="/admin/jobs">Procesy</a>
-    <a href="/admin/routing-analytics">Rozdělení provozu</a>
-    <a href="/admin/costs">Náklady & provoz</a>
-    <a href="/admin/feedback">Zpětná vazba</a>
-    <a href="/admin/accounts">Zákaznické účty</a>
-    <a href="/admin/chat-usage">Provoz Fresh AI Chat</a>
-    <a href="/admin/accounts/orders">Objednávky kreditů</a>
-    <a href="/admin/accounts/trash">Koš účtů</a>
-    <a href="/admin/database">Databáze</a>
-    <a href="/admin/smtp">SMTP & e-mail</a>
-    <a href="/admin/routing-decisions">Proč Engine rozhodl?</a>
-    <a href="/admin/capabilities">Schopnosti</a>
-    <a href="/admin/diagnostics">Manifest</a>
-    <a href="/admin/models">Modely & routing</a>
-    <a href="/admin/test">Test úlohy</a>
-    <a href="/admin/developer-api">Developer API</a>
+  <a class="brand brand-stacked" href="/admin"><img src="https://www.freshcrackers.cz/wp-content/uploads/2023/10/Fresh-Crackers-Logo.png" alt="Fresh Crackers"><small>Fresh AI Engine · Superadmin · v{{ engine_version }}</small></a>
+  {% macro navlink(path,label) -%}
+  <a href="{{ path }}"{% if request.path == path or (path not in ['/admin','/admin/accounts'] and request.path.startswith(path + '/')) or (path == '/admin/accounts' and request.path.startswith(path + '/') and not request.path.startswith('/admin/accounts/orders') and not request.path.startswith('/admin/accounts/trash')) %} aria-current="page"{% endif %}>{{ label }}</a>
+  {%- endmacro %}
+  <nav class="account-work-nav" aria-label="Provoz a inteligence">
+    {% for path,label in [('/admin','Přehled'),('/admin/jobs','Procesy'),('/admin/costs','Náklady a provoz'),('/admin/models','Modely a routing'),('/admin/routing-decisions','Rozhodování routeru'),('/admin/routing-analytics','Rozdělení provozu'),('/admin/test','Test úlohy'),('/admin/capabilities','Schopnosti'),('/admin/accounts','Zákaznické účty'),('/admin/chat-usage','Provoz Fresh AI Chat'),('/admin/accounts/orders','Objednávky kreditů')] %}
+    {{ navlink(path,label) }}
+    {% endfor %}
   </nav>
+  <div class="account-nav-footer">
+    <small class="admin-nav-heading">Správa</small>
+    <nav aria-label="Správa">
+      {% for path,label in [('/admin/diagnostics','Manifest'),('/admin/database','Databáze'),('/admin/smtp','SMTP a e-mail'),('/admin/developer-api','Developer API'),('/admin/feedback','Zpětná vazba'),('/admin/accounts/trash','Koš účtů')] %}
+      {{ navlink(path,label) }}
+      {% endfor %}
+    </nav>
+  </div>
 </aside>
-<main>{% block content %}{% endblock %}</main>
+<main id="account-main">
+{% block content %}{% endblock %}
+</main>
 <script>
 (function(){
   const btn=document.querySelector('.mobile-nav-toggle'), side=document.getElementById('app-sidebar'), bg=document.querySelector('.nav-backdrop');
   if(!btn||!side||!bg)return;
-  const setOpen=(open)=>{side.classList.toggle('menu-open',open);btn.setAttribute('aria-expanded',open?'true':'false');btn.textContent=open?'×':'☰';bg.hidden=!open;document.body.classList.toggle('menu-open-body',open)};
+  const mobile=()=>window.innerWidth<=760;
+  const setOpen=(open,restore=false)=>{
+    side.classList.toggle('menu-open',open);
+    btn.setAttribute('aria-expanded',String(open));
+    btn.setAttribute('aria-label',open?'Zavřít menu':'Otevřít menu');
+    btn.textContent=open?'×':'☰';
+    bg.hidden=!open;document.body.classList.toggle('menu-open-body',open);
+    side.inert=mobile()&&!open;
+    if(restore)btn.focus();
+  };
+  setOpen(false);
   btn.addEventListener('click',()=>setOpen(!side.classList.contains('menu-open')));
-  bg.addEventListener('click',()=>setOpen(false));
-  side.addEventListener('click',e=>{if(e.target.closest('a')&&window.innerWidth<=760)setOpen(false)});
-  window.addEventListener('resize',()=>{if(window.innerWidth>760)setOpen(false)});
+  bg.addEventListener('click',()=>setOpen(false,true));
+  side.addEventListener('click',e=>{if(e.target.closest('a')&&mobile())setOpen(false)});
+  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&side.classList.contains('menu-open'))setOpen(false,true)});
+  window.addEventListener('resize',()=>{if(!mobile())setOpen(false);else side.inert=!side.classList.contains('menu-open')});
 })();
 </script>
+{% block scripts %}{% endblock %}
 </body>
 </html>

@@ -187,3 +187,21 @@ def clear_provider_guard(db, provider: str) -> bool:
 
 def all_provider_guards(db, providers: list[str] | tuple[str, ...]) -> dict[str, dict]:
     return {name: provider_guard_state(db, name) for name in providers}
+
+
+def is_route_failure(failure: ProviderFailure) -> bool:
+    # Unsupported model/parameter is not a failure of the entire account.
+    return not failure.account_level and failure.status_code in {400, 404, 422}
+
+
+def route_guard_state(db, route_code: str) -> dict:
+    return provider_guard_state(db, "route:" + route_code)
+
+
+def mark_route_failure(db, route_code: str, failure: ProviderFailure) -> dict:
+    from dataclasses import replace
+    return mark_provider_failure(db, replace(failure, provider="route:" + route_code))
+
+
+def clear_route_guard(db, route_code: str) -> bool:
+    return clear_provider_guard(db, "route:" + route_code)

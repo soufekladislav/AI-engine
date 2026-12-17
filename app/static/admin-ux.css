@@ -1,0 +1,49 @@
+/* Fresh Library Design 1.0 / Typography 1.2 / Form 1.0.
+   Shares the customer account shell, not a second theme. */
+.admin-shell .account-nav-footer{max-height:43%}
+.admin-shell .admin-nav-heading{padding:4px 11px;font-weight:600}
+.admin-shell #account-main{min-width:0;overflow-x:auto}
+.admin-shell #account-main>header{gap:16px;flex-wrap:wrap}
+.admin-shell #account-main .grid.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+.admin-shell #account-main .panel{min-width:0;overflow-x:auto}
+.admin-shell #account-main td,.admin-shell #account-main th{overflow-wrap:anywhere}
+.admin-shell #account-main .button-link,.admin-shell #account-main button{font-family:var(--fc-font-family);font-size:var(--fc-type-ui)}
+.admin-shell .button-link.primary-action,.admin-shell button.primary-action{background:var(--green);color:#182000}
+.admin-shell .button-link.secondary-button,.admin-shell button.secondary-button{background:#f2f5ee;color:var(--ink);border:1px solid var(--line)}
+.admin-shell button:disabled{opacity:.55;cursor:not-allowed}
+.admin-shell .models-list{display:grid;gap:12px}
+.admin-shell .model-card{border:1px solid var(--line);border-radius:var(--fc-radius-card);padding:16px;min-width:0}
+.admin-shell .model-card-head{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1fr);gap:14px;align-items:start}
+.admin-shell .model-card h3{margin:0 0 5px;overflow-wrap:anywhere}
+.admin-shell .model-card .status{font-size:var(--fc-type-meta)}
+.admin-shell .model-card small{display:block;color:var(--muted);overflow-wrap:anywhere}
+.admin-shell .model-price strong{display:block;font-variant-numeric:tabular-nums}
+.admin-shell .model-card-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px}
+.admin-shell .model-card-actions form{margin:0}
+.admin-shell details.model-editor{margin-top:12px}
+.admin-shell details.model-editor>summary,.admin-shell details.model-advanced>summary{cursor:pointer;color:#527000;font-weight:600;padding:7px 0}
+.admin-shell details.model-editor[open]{border-top:1px solid var(--line);padding-top:12px}
+.admin-shell .model-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0}
+.admin-shell .model-form-grid label{display:grid;gap:5px;font-weight:500;min-width:0}
+.admin-shell .model-form-grid input:not([type=checkbox]),.admin-shell .model-form-grid textarea,.admin-shell .model-form-grid select{width:100%;border:1px solid var(--line);border-radius:var(--fc-radius-card);padding:10px 11px;background:#fff;color:var(--ink);min-height:42px}
+.admin-shell .model-span{grid-column:1/-1}
+.admin-shell .model-form-grid .check{align-self:center}
+.admin-shell .model-form-grid textarea{font-family:monospace!important}
+.admin-shell .model-editor .action-row{margin-top:10px}
+.admin-shell .model-note{margin-top:8px}
+.admin-shell .model-add{max-width:900px}
+.admin-shell .model-add>summary{cursor:pointer;font-size:var(--fc-type-h2);font-weight:600;color:#31460f}
+.admin-shell .model-add[open]>summary{margin-bottom:14px}
+.admin-shell .model-card .model-provider{color:var(--muted)}
+.admin-shell .model-validation{margin:12px 0}
+.admin-shell .model-card .tariff-meta{margin-top:4px}
+@media(max-width:1100px){.admin-shell #account-main .metrics{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:760px){
+ .admin-shell #account-main .grid.two{grid-template-columns:1fr}
+ .admin-shell .model-card-head{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .admin-shell .model-card-head>div:first-child{grid-column:1/-1}
+ .admin-shell .model-form-grid{grid-template-columns:1fr}
+ .admin-shell .model-card{padding:12px}
+ .admin-shell #account-main dl{grid-template-columns:minmax(85px,35%) minmax(0,1fr)}
+ .admin-shell #account-main .metrics{grid-template-columns:1fr}
+}

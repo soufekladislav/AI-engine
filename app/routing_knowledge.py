@@ -1,4 +1,4 @@
-"""Deterministic routing knowledge for Fresh AI Engine Router 2.3.
+"""Deterministic routing knowledge for Fresh AI Engine Router 2.4.
 
 The router never calls an LLM to choose another LLM. It combines:
 - declared task/operation requirements,
@@ -22,6 +22,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.models import Job, JobAttempt, JobFeedback
+from app.routing_intent import context_signals
 
 TEXT_TASKS = {"general", "chat", "analysis", "marketing", "seo", "coding"}
 SKILLS = {
@@ -206,6 +207,22 @@ def build_execution_profile(task_type: str, operation: str | None, prompt: str, 
     if not requirements:
         requirements.update(generic.get(task, generic["general"]))
 
+    signals = context_signals(prompt, context)
+    # Only general conversational requests may inherit semantic requirements.
+    # A connector's explicit specialist operation retains its own contract.
+    conversational = not op or op in {"chat.auto", "chat.conversation"}
+    if conversational and task in {"general", "chat", "analysis"}:
+        kind = signals["intent"]
+        if kind in {"decision", "planning", "analysis"}:
+            for skill, level in {"analysis": 5, "reasoning": 5, "reliability": 4,
+                                 "long_context": 4}.items():
+                requirements[skill] = max(requirements.get(skill, 0), level)
+        elif signals["followup"] and kind != "greeting":
+            requirements["chat"] = max(requirements.get("chat", 0), 4)
+            requirements["long_context"] = max(requirements.get("long_context", 0), 4)
+        if signals["has_attachments"] and kind != "greeting":
+            requirements["long_context"] = max(requirements.get("long_context", 0), 4)
+
     contract = (context or {}).get("_engine_output_contract") or {}
     if contract.get("type") == "json":
         requirements["structured_json"] = max(4, int(requirements.get("structured_json", 0) or 0))
@@ -227,6 +244,20 @@ def build_execution_profile(task_type: str, operation: str | None, prompt: str, 
     if len(prompt or "") > 5000 or _payload_size(context) > 50000:
         complexity += 1
     batch = _batch_size((context or {}).get("_engine_input_data") or {})
+    if conversational:
+        kind = signals["intent"]
+        if kind == "greeting" and task in {"general", "chat"}:
+            complexity = 1
+        elif kind == "routine" and task in {"general", "chat"}:
+            complexity = min(complexity, 2)
+        elif kind in {"decision", "planning"}:
+            complexity = max(complexity, 4)
+        elif kind == "analysis":
+            complexity = max(complexity, 3)
+        elif signals["followup"]:
+            complexity = max(complexity, 3)
+        if signals["has_attachments"] and kind not in {"greeting", "routine"}:
+            complexity = max(complexity, 3)
     complexity = max(1, min(5, complexity))
 
     requested = (requested_quality or "auto").lower()
@@ -236,13 +267,23 @@ def build_execution_profile(task_type: str, operation: str | None, prompt: str, 
         mode = requested
         mode_source = "explicit_api"
     else:
-        mode = str(exact.get("default_mode") or ("best" if complexity >= 4 else "balanced" if complexity >= 3 else "economy"))
+        inferred_mode = "best" if complexity >= 4 else "balanced" if complexity >= 3 else "economy"
+        mode = str(exact.get("default_mode") or inferred_mode)
+        if conversational and kind in {"greeting", "routine"} and task in {"general", "chat"} and not contract:
+            mode = "economy"
+        # Exact operation defaults are a floor, not a ceiling when a genuinely
+        # complex conversational request or large analysis requires more depth.
+        if (conversational or complexity >= 4) and ("economy", "balanced", "best").index(inferred_mode) > ("economy", "balanced", "best").index(mode):
+            mode = inferred_mode
         # Large repeatable batches should prefer economy unless task complexity itself is high.
         if batch >= 20 and complexity <= 2:
             mode = "economy"
         mode_source = "engine_auto"
 
-    min_quality = int(exact.get("minimum_quality") or {"economy": 2, "balanced": 3, "best": 4}[mode])
+    floor = int(exact.get("minimum_quality") or 1)
+    if conversational and mode == "economy" and signals["intent"] in {"greeting", "routine"} and not contract:
+        floor = min(floor, 2)
+    min_quality = max(floor, {"economy": 2, "balanced": 3, "best": 4}[mode])
     return {
         "task_type": task,
         "operation": op,
@@ -253,6 +294,7 @@ def build_execution_profile(task_type: str, operation: str | None, prompt: str, 
         "minimum_quality": max(1, min(5, min_quality)),
         "requirements": {k: max(1, min(5, int(v))) for k, v in requirements.items() if k in SKILLS},
         "batch_size": batch,
+        "intent_signals": signals,
         "reason": exact.get("reason") or "Profil sestavený deterministicky z typu úlohy, operace, výstupního kontraktu a velikosti vstupu.",
     }
 

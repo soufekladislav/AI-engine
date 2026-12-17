@@ -83,19 +83,21 @@ def assign_task(db, prompt: str, requested: str | None):
 
 
 def assign_with_context(db, prompt, requested, context=None):
-    """Use previous user messages only for short follow-up to an identifiable task."""
+    """Explicit task wins; use local contextual continuity for implicit tasks."""
+    from app.routing_intent import context_signals, previous_user_evidence
     task, trace = assign_task(db, prompt, requested)
     if requested or task not in {'general', 'chat'}:
         return task, trace
-    import re
-    brief = ' '.join(str(prompt).casefold().split())
-    if not re.match(r'^(?:pokračuj|pokracuj|udělej to|udelej to|oprav to|dokonči|dokonc|navaz|a co dál|a co dal)', brief):
-        return task, trace
-    previous = (context or {}).get('conversation') or []
-    for row in reversed(previous[-8:]):
-        if isinstance(row,dict) and row.get('role') == 'user':
-            previous_task,_ = assign_task(db,str(row.get('content') or '')[:2000],None)
-            if previous_task != 'general':
-                return previous_task, {'source':'conversation_continuity', 'capability': previous_task,
-                    'matched_rule':'last_user_task', 'rule_priority':None}
+    signals = context_signals(prompt, context)
+    kind = signals["intent"]
+    if kind in {"decision", "planning", "analysis"}:
+        # Keep the existing capability interface; operation is unchanged.
+        return "analysis", {"source": "intent_context" if signals["followup"] else "intent_rule",
+                            "capability": "analysis", "matched_rule": kind, "rule_priority": None}
+    if signals["followup"]:
+        for previous in reversed(previous_user_evidence(context)):
+            previous_task, _ = assign_task(db, previous, None)
+            if previous_task not in {'general', 'chat'}:
+                return previous_task, {'source': 'conversation_continuity', 'capability': previous_task,
+                                       'matched_rule': 'previous_user_task', 'rule_priority': None}
     return task, trace

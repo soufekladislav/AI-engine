@@ -22,6 +22,7 @@ class OpenAICompatibleProvider:
         max_output_tokens: int,
     ) -> ProviderResult:
         from app.providers.messages import provider_messages
+        from app.model_policy import provider_reasoning_params
         instruction, conversation = provider_messages(prompt, context)
         messages = ([{'role':'system','content':instruction}] if instruction else []) + conversation
 
@@ -58,9 +59,10 @@ class OpenAICompatibleProvider:
         # adapter is split later.
         if self.name == "openai":
             body["max_completion_tokens"] = max_output_tokens
-            body["reasoning_effort"] = "none"
         else:
             body["max_tokens"] = max_output_tokens
+
+        body.update(provider_reasoning_params(self.name, model, context, max_output_tokens))
 
         with httpx.Client(timeout=120.0) as client:
             r = client.post(
