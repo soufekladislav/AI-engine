@@ -84,6 +84,7 @@ class Remote {
         if (is_wp_error($r)) throw new \RuntimeException('AI Engine není dostupný.');
         $status = wp_remote_retrieve_response_code($r);
         if ($status === 402) throw new \RuntimeException('Nedostatek kreditů v AI Engine.',402);
+        if ($status===429 || $status===503) throw new \RuntimeException('Služba je dočasně nedostupná.', $status);
         if ($status < 200 || $status >= 300) throw new \RuntimeException('AI Engine HTTP '.intval($status),intval($status));
         if ($file) return [];
         $out = json_decode(wp_remote_retrieve_body($r), true);
@@ -154,6 +155,7 @@ class Remote {
                 throw new \RuntimeException('Nejdřív ověř skutečnou konverzi jednoho obrázku a jeho původní URL, nebo zvol zachování formátu.');
             $overrides=self::effective_policy();
             if ($j) delete_option(self::JOB);
+            delete_option('fmo_remote_last_error');
             self::save_batch(['library'=>true,'ids'=>[],'index'=>0,'cursor'=>0,'horizon'=>(int)$i['cursor'],
                 'total'=>(int)$i['total'],'scanned'=>0,'acked'=>0,'skipped'=>0,'failed'=>0,'saved_bytes'=>0,
                 'mode'=>$mode,'overrides'=>$overrides,'force'=>false,'paused'=>false,'complete'=>false,'results'=>[],
@@ -356,9 +358,14 @@ class Remote {
             'bytes'=>$a['bytes'],'mime'=>$a['mime'],'width'=>$a['width'],'height'=>$a['height'],
             'state'=>'local','mode'=>$mode,'overrides'=>$overrides];
         self::save_job($j);
+        delete_option('fmo_remote_last_error');
     }
 
     private static function save_job($job) {
+        $old=get_option(self::JOB,[]);
+        if (($old['state']??null)!==$job['state'] || ($old['key']??null)!==($job['key']??null))
+            $job['changed_at']=time();
+        else $job['changed_at']=$old['changed_at']??time();
         update_option(self::JOB,$job,false);
         if (get_option(self::JOB,[])!==$job) throw new \RuntimeException('Nelze bezpečně uložit stav úlohy.');
         if (!empty(get_option(self::BATCH,[])['library'])) self::touch_inventory();
@@ -379,6 +386,8 @@ class Remote {
             }
             self::with_lock(function () {
                 $action = sanitize_key($_POST['operation'] ?? '');
+                if (in_array($action,['apply','clear','poll'],true) && (get_option(self::JOB,[])['key']??'')!==($_POST['previous_key']??''))
+                    throw new \RuntimeException('Úloha se změnila. Zkontroluj aktuální stav.');
                 if ($action === 'pair') {
                     if (get_option(self::JOB)) throw new \RuntimeException('Nejdřív uzavři pilotní úlohu.');
                     $email = sanitize_email(wp_unslash($_POST['email'] ?? ''));
@@ -404,15 +413,22 @@ class Remote {
                     if (!empty($b['library']) && empty($b['complete'])) throw new \RuntimeException('Analýzu obnov po dokončení nebo resetu knihovny.');
                     self::inventory_start();
                     self::inventory_report();
+                } elseif ($action === 'repeat') {
+                    $j=get_option(self::JOB,[]);
+                    if (!$j || get_option(self::BATCH) || !self::finished($j,[]) ||
+                        !hash_equals((string)($j['key']??''),(string)($_POST['previous_key']??'')) ||
+                        empty($j['key']) || empty($_POST['accept_charge']))
+                        throw new \RuntimeException('Úloha se změnila. Zkontroluj aktuální stav.');
+                    $mode=!empty($j['preview'])?'preview':($j['mode']??'same');
+                    self::create_job($j['attachment_id'],$mode,$j['overrides']??[],true);
+                    self::advance();
                 } elseif ($action === 'prepare' || $action === 'test_first') {
                     $previous=get_option(self::JOB,[]); $previous_batch=get_option(self::BATCH,[]);
                     if (!self::finished($previous,$previous_batch))
                         throw new \RuntimeException('Nejdřív dokonči nebo pozastav a uzavři aktivní práci.');
-                    if ($previous) delete_option(self::JOB);
-                    if ($previous_batch) delete_option(self::BATCH);
                     $raw=wp_unslash($_POST['attachment_ids'] ?? ($_POST['attachment_id'] ?? ''));
                     if (!is_string($raw) || !preg_match('/^\s*\d+(?:[\s,]+\d+)*\s*$/D',$raw))
-                        throw new \RuntimeException('Vyber ID obrazových příloh.');
+                        throw new \RuntimeException('Vyber obrázek z knihovny médií.');
                     $ids=array_values(array_unique(array_filter(array_map('absint',preg_split('/[\s,]+/',trim($raw))))));
                     if (!$ids || count($ids)>50) throw new \RuntimeException('Dávka musí mít 1–50 obrázků.');
                     if ($action==='test_first') $ids=array_slice($ids,0,1);
@@ -426,10 +442,12 @@ class Remote {
                         if ($mode==='convert' && !get_option('fmo_remote_verified_conversion',false))
                             throw new \RuntimeException('Nejdřív na tomto webu ověř jednu skutečnou změnu formátu a původní URL.');
                         if (empty($_POST['auto_apply'])) throw new \RuntimeException('Dávka vyžaduje potvrzení automatické výměny.');
+                        if ($previous) delete_option(self::JOB);
                         self::save_batch(['ids'=>$ids,'index'=>0,'mode'=>$mode,'overrides'=>$overrides,
                             'force'=>$force,'paused'=>false,'results'=>[]]);
                         self::batch_step();
                     } else {
+                        if ($previous_batch) delete_option(self::BATCH);
                         self::create_job($ids[0],$mode,$overrides,$force);
                         self::advance();
                     }
@@ -456,37 +474,24 @@ class Remote {
                 } elseif ($action === 'stop_batch') {
                     if (!empty(get_option(self::BATCH,[])['library'])) throw new \RuntimeException('Použij ovládání optimalizace knihovny.');
                     $batch=get_option(self::BATCH,[]);
-                    if (!empty($batch['library'])) {
-            $code=(int)$e->getCode();
-            $j=get_option(self::JOB,[]);
-            if ($j && empty($j['id']) && in_array($code,[402,428],true)) {
-                $j['admission_rejected']=true; self::save_job($j);
-            }
-            $retry=in_array($code,[429,503],true) || $e->getMessage()==='AI Engine není dostupný.';
-            if ($retry && (int)($batch['retry_count']??0)<3) {
-                $batch['retry_count']=(int)($batch['retry_count']??0)+1; $batch['retry_at']=time()+60*$batch['retry_count'];
-            } else { $batch['paused']=true; $batch['drain']=false; }
-            self::save_batch($batch); self::schedule(); return;
-        }
-        if ($batch) { $batch['paused']=true; self::save_batch($batch); }
+                    if ($batch) { $batch['paused']=true; self::save_batch($batch); }
                 } elseif ($action === 'close_batch') {
                     if (!empty(get_option(self::BATCH,[])['library'])) throw new \RuntimeException('Použij ovládání optimalizace knihovny.');
                     if (get_option(self::JOB)) throw new \RuntimeException('Nejdřív uzavři právě zpracovávanou úlohu.');
                     delete_option(self::BATCH);
                     wp_clear_scheduled_hook(self::CRON);
                 } elseif ($action === 'cancel') {
-                    if (!empty(get_option(self::BATCH,[])['library'])) throw new \RuntimeException('Použij ovládání optimalizace knihovny.');
+                    if (get_option(self::BATCH)) throw new \RuntimeException('Použij ovládání dávky.');
                     $j=get_option(self::JOB,[]);
-                    if (!empty($j['migration'])) throw new \RuntimeException('Nejdřív obnov či dokonči výměnu tlačítkem Aktualizovat stav.');
-                    if (!empty($j['id'])) {
-                        $c=self::connection();
-                        $s=self::request('POST','/jobs/'.$j['id'].'/cancel',$c['token'],[]);
-                        $j['state']=$s['state'];
-                        self::save_job($j);
+                    if (!$j || !empty($j['migration']) || in_array($j['state'],self::TERMINAL,true)
+                        || ($j['key']??'')!==($_POST['previous_key']??''))
+                        throw new \RuntimeException('Úloha se změnila. Zkontroluj aktuální stav.');
+                    if (empty($j['id'])) {
+                        // An admission response may be missing. Preserve the key until resumed.
+                        $j['paused']=true; self::save_job($j);
                     } else {
-                        // A request may have been accepted even if its response was lost.
-                        // Do not discard its idempotency key before status is known.
-                        throw new \RuntimeException('Nejdřív ověř přijetí úlohy.');
+                        $j['stopping']=true; unset($j['paused']); self::save_job($j);
+                        self::advance();
                     }
                 } elseif ($action === 'clear') {
                     if (!empty(get_option(self::BATCH,[])['library'])) throw new \RuntimeException('Použij ovládání optimalizace knihovny.');
@@ -516,10 +521,10 @@ class Remote {
                     delete_option(self::INVENTORY);
                 } else throw new \RuntimeException('Neznámá akce.');
             });
-            $message = 'Požadavek dokončen.';
+            $message = '';
         } catch (\Throwable $e) {
             $message = $e->getMessage();
-            if (in_array(sanitize_key($_POST['operation'] ?? ''),['prepare','test_first','poll','resume_batch','apply'],true))
+            if (in_array(sanitize_key($_POST['operation'] ?? ''),['poll','resume_batch','apply'],true) && $message!=='Úloha se změnila. Zkontroluj aktuální stav.')
                 try { self::with_lock(static function() use ($e) { self::pause_on_error($e); }); }
                 catch (\Throwable $ignored) {}
         }
@@ -534,10 +539,25 @@ class Remote {
         // Network errors during a batch also pause; resume retries the same key.
         update_option('fmo_remote_last_error',substr($e->getMessage(),0,200),false);
         $batch=get_option(self::BATCH,[]);
-        if ($batch) { $batch['paused']=true; self::save_batch($batch); }
-        if (in_array((int)$e->getCode(),[402,428],true)) {
+        if (!empty($batch['library'])) {
+            $code=(int)$e->getCode();
             $j=get_option(self::JOB,[]);
-            if ($j && empty($j['id'])) { $j['state']='rejected'; self::save_job($j); }
+            if ($j && empty($j['id']) && in_array($code,[402,428],true)) {
+                $j['admission_rejected']=true; self::save_job($j);
+            }
+            $retry=in_array($code,[429,503],true) || $e->getMessage()==='AI Engine není dostupný.';
+            if ($retry && (int)($batch['retry_count']??0)<3) {
+                $batch['retry_count']=(int)($batch['retry_count']??0)+1; $batch['retry_at']=time()+60*$batch['retry_count'];
+            } else { $batch['paused']=true; $batch['drain']=false; }
+            self::save_batch($batch); self::schedule(); return;
+        }
+        if ($batch) { $batch['paused']=true; self::save_batch($batch); }
+        elseif (($j=get_option(self::JOB,[])) && !in_array($j['state'],self::TERMINAL,true)) {
+            $j['paused']=true; self::save_job($j);
+        }
+        if (!$batch && in_array((int)$e->getCode(),[402,428],true)) {
+            $j=get_option(self::JOB,[]);
+            if ($j && empty($j['id'])) { unset($j['paused']); $j['state']='rejected'; self::save_job($j); }
         }
         self::schedule();
     }
@@ -604,6 +624,17 @@ class Remote {
             if (!get_option(self::BATCH)) wp_clear_scheduled_hook(self::CRON); return;
         }
         $c = self::connection();
+        if (!empty($j['stopping']) && !empty($j['id']) && empty($j['migration'])) {
+            try {
+                $s=self::request('POST','/jobs/'.$j['id'].'/cancel',$c['token'],[]);
+            } catch (\RuntimeException $e) {
+                if ($e->getCode()!==409) throw $e;
+                $s=self::request('GET','/jobs/'.$j['id'],$c['token']);
+            }
+            $j['state']=$s['state']; $j['result']=$s;
+            if (in_array($j['state'],self::TERMINAL,true)) unset($j['stopping']);
+            self::save_job($j); delete_option('fmo_remote_last_error'); return;
+        }
         if (!empty($j['migration'])) {
             if (Migration::recover($j,static function($value) { self::save_job($value); })) {
                 self::ack($j,$c);
@@ -717,6 +748,8 @@ class Remote {
     }
 
     public static function download_preview() {
+        if ((get_option(self::JOB,[])['key']??'')!==($_POST['previous_key']??''))
+            throw new \RuntimeException('Úloha se změnila. Zkontroluj aktuální stav.');
         self::advance();
         $j = get_option(self::JOB, []);
         $s = $j['result'] ?? [];
@@ -792,11 +825,26 @@ class Remote {
         if ($hook !== 'media_page_fresh-media-optimalizer') return;
         wp_enqueue_style('fmo-remote-poppins', 'https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap', [], null);
         wp_enqueue_style('fmo-remote-admin', FMO_PLUGIN_URL.'assets/remote-admin.css', ['fmo-remote-poppins'], FMO_VERSION);
+        wp_enqueue_media();
         wp_enqueue_script('fmo-remote-live',FMO_PLUGIN_URL.'assets/remote-live.js',[],FMO_VERSION,true);
     }
 
     private static function connection_label($state) {
         return ['active'=>'Připojeno','pending'=>'Čeká na potvrzení','revoked'=>'Odpojeno','rejected'=>'Odmítnuto','unknown'=>'Neznámý stav'][$state] ?? ($state ?: 'Nepřipojeno');
+    }
+
+    private static function label($state) {
+        return ['local'=>'Odesíláme požadavek','queued'=>'Čeká ve frontě','awaiting_upload'=>'Čeká na odeslání obrázku',
+            'uploaded'=>'Obrázek odeslán','processing'=>'Optimalizujeme','ready'=>'Výsledek je připraven',
+            'acked'=>'Uloženo na webu','previewed'=>'Náhled uzavřen','failed'=>'Zpracování se nezdařilo',
+            'expired'=>'Vypršel časový limit','cancelled'=>'Zastaveno','changed'=>'Soubor se změnil',
+            'skipped'=>'Přeskočeno','rejected'=>'Požadavek nebyl přijat'][$state]??'Stav nelze zjistit';
+    }
+
+    private static function thumb($id) {
+        $url=wp_get_attachment_url($id);
+        $name=$url?rawurldecode(basename(parse_url($url,PHP_URL_PATH))):'Obrázek není dostupný';
+        return '<span class="fmo-photo">'.wp_get_attachment_image($id,'thumbnail').'<span>'.esc_html($name).'</span></span>';
     }
 
     public static function page() {
@@ -808,9 +856,100 @@ class Remote {
         echo '<div class="wrap fmo-remote"><header class="fmo-heading"><div><h1>'.(class_exists('\\Fresh_Core_Console')?'Přehled optimalizace obrázků':'Fresh Media – přehled optimalizace obrázků').'</h1><p>Centrální zpracování obrázků v AI Engine</p></div><a class="button" href="https://aiengine.freshcrackers.cz/account/media" target="_blank" rel="noopener noreferrer">Otevřít AI Engine ↗</a></header>';
         if ($notice) echo '<div class="fmo-message" role="status">'.esc_html($notice).'</div>';
         echo '<div class="fmo-summary"><div class="fmo-card"><span>Připojení</span><strong>'.esc_html(self::connection_label($c['state'] ?? '')).'</strong></div>';
-        echo '<div class="fmo-card"><span>Aktuální úloha</span><strong>'.esc_html($j ? ($j['state'] ?? 'Neznámý stav') : 'Žádná').'</strong></div>';
-        echo '<div class="fmo-card"><span>Dávka</span><strong>'.esc_html($batch ? ($batch['index'].' / '.count($batch['ids'])) : 'Žádná').'</strong></div></div>';
-        echo '<section class="fmo-pilot"><h2>Pilotní režim</h2><p>1 kredit za každý platně přijatý obrázek, bez ohledu na výsledek; opakovaný přenos stejné úlohy se neúčtuje.</p><details><summary>Podmínky bezpečného testování</summary><p>Nejprve ověř jednotlivou zálohovanou přílohu. Při změně formátu se ověřuje i původní URL. Stávající náhledy zůstávají zatím beze změny. Přesměrování původních URL je závislé na aktivním pluginu. Hromadnou konverzi lze spustit až po ověření jednoho převodu formátu na tomto webu.</p></details></section>';
+        echo '<div class="fmo-card"><span>Aktuální úloha</span><strong>'.esc_html($j ? (!empty($j['paused'])?'Pozastaveno':(!empty($j['stopping'])?'Zastavujeme':self::label($j['state']))) : 'Žádná').'</strong></div>';
+        echo '<div class="fmo-card"><span>Dávka</span><strong>'.esc_html(!empty($batch['library'])?'Celá knihovna':($batch ? ($batch['index'].' / '.count($batch['ids'])) : 'Žádná')).'</strong></div></div>';
+        echo '<section class="fmo-pilot"><h2>Pilotní režim</h2><p>Za každý přijatý obrázek se odečte 1 kredit i při zastavení. Pokračování stejné úlohy je zdarma.</p><details><summary>Podmínky bezpečného testování</summary><p>Nejprve ověř jednotlivou zálohovanou přílohu. Při změně formátu se ověřuje i původní URL. Stávající náhledy zůstávají zatím beze změny. Přesměrování původních URL je závislé na aktivním pluginu. Hromadnou konverzi lze spustit až po ověření jednoho převodu formátu na tomto webu.</p></details></section>';
+
+        if ($j && empty($batch['library'])) {
+            echo '<section class="fmo-card"><h2>'.esc_html(self::label($j['state'])).'</h2>'.self::thumb($j['attachment_id']);
+            if (!empty($j['changed_at'])) echo '<p>Poslední změna '.esc_html(wp_date('j. n. H:i:s',$j['changed_at'])).'</p>';
+            if ($j['state']==='rejected') echo '<p>'.esc_html(get_option('fmo_remote_last_error','Zkontroluj připojení a kredity.')).'</p>';
+            if ($j['state']==='expired') echo '<p>Čas na přenos nebo převzetí výsledku vypršel. Uložení není potvrzené.</p>';
+            if ($j['state']==='queued' && !empty($j['changed_at']) && time()-$j['changed_at']>600 && empty($j['paused']) && empty($j['stopping'])) echo '<p>Čekání trvá přes 10 minut. Pokud se stav nezmění, požádej správce o kontrolu plánovaného zpracování.</p>';
+            if ($j['state']==='queued' && empty($j['paused']) && empty($j['stopping']) && empty($batch['paused'])) echo '<p>Čekáme na volné místo na serveru. Stav se obnoví automaticky.</p>';
+            if ($j['state']==='ready' && !empty($j['result']['deadline'])) echo '<p>Výsledek je dostupný do '.esc_html(wp_date('j. n. H:i:s',$j['result']['deadline'])).'.</p>';
+            if (!empty($j['result']['after_bytes'])) echo '<div class="fmo-summary"><div class="fmo-card"><span>Původní velikost</span><strong>'.esc_html(size_format($j['bytes'],2)).'</strong></div><div class="fmo-card"><span>Velikost po zpracování</span><strong>'.esc_html(size_format($j['result']['after_bytes'],2)).'</strong></div></div>';
+            if (!empty($j['result']['after_bytes']) && !in_array($j['state'],['expired','cancelled'],true)) echo '<p>Rozdíl: '.esc_html(size_format(max(0,$j['bytes']-$j['result']['after_bytes']),2)).' ('.esc_html(number_format(100*max(0,$j['bytes']-$j['result']['after_bytes'])/max(1,$j['bytes']),2)).' %). Skutečná úspora pouze po potvrzené výměně.</p>';
+            if (!empty($j['result']['width'])) echo '<p>Výstup: '.esc_html($j['result']['width'].' × '.$j['result']['height'].' · '.$j['result']['mime']).'</p>';
+            $error=get_option('fmo_remote_last_error','');
+            if ($error && !in_array($j['state'],self::TERMINAL,true)) echo '<p class="fmo-message" role="alert">'.esc_html($error).'</p>';
+            $preview=!empty($j['preview']) || ($j['mode'] ?? '')==='preview';
+            if ($preview) echo '<p>Náhled konverze – originál se nemění. Nezapočítává se jako skutečná úspora.</p>';
+            self::form_start();
+            if (!$batch && !empty($j['paused']) && empty($j['id'])) echo '<p>Odesílání je pozastavené. Při pokračování ověříme přijetí se stejným klíčem. Za první přijetí se účtuje 1 kredit.</p>';
+            echo '<div class="fmo-actions"><input type="hidden" name="previous_key" value="'.esc_attr($j['key']??'').'">';
+            if ($batch) echo '<p>'.(!empty($batch['paused'])?'Dávka je pozastavena. Při delším čekání může vypršet čas pro převzetí výsledku.':'Dávka řídí zpracování automaticky.').'</p>';
+            elseif (!empty($j['migration']) || !empty($j['paused'])) {
+                echo '<button class="button button-primary" name="operation" value="poll">▶ Pokračovat ve stejné úloze</button>';
+                if (!empty($j['id']) && empty($j['migration']) && empty($j['stopping'])) echo '<button class="button" name="operation" value="cancel">■ Zastavit</button>';
+            } elseif (in_array($j['state'],self::TERMINAL,true)) {
+                if (!empty($j['key'])) echo '<input type="hidden" name="accept_charge" value="1"><button class="button button-primary" name="operation" value="repeat">↻ Zopakovat za 1 kredit</button>';
+                echo '<button class="button" name="operation" value="clear">Zavřít</button>';
+            } elseif (!empty($j['stopping'])) echo '<p>Čekáme na zastavení na serveru. Výsledek se nepoužije.</p>';
+            elseif ($preview && $j['state']==='ready') echo '<button class="button button-primary" name="operation" value="download_preview">Stáhnout náhled</button> <button class="button" name="operation" value="clear">Zavřít náhled</button>';
+            else {
+                if ($j['state']==='ready') echo '<button class="button button-primary" name="operation" value="apply">Uložit na web</button> ';
+                echo '<button class="button" name="operation" value="cancel">■ Zastavit</button>';
+            }
+            echo '</div></form></section>';
+        }
+        if ($active && self::finished($j,$batch)) {
+            echo '<section class="fmo-card"><h2>Vybrané obrázky</h2>';
+            $ids=array_slice(array_filter(array_map('intval',explode(',',(string)wp_unslash($_GET['fmo_ids']??'')))),0,50);
+            self::form_start();
+            echo '<button type="button" class="button" data-fmo-picker>Vybrat obrázky</button><input type="hidden" name="attachment_ids" value="'.esc_attr(implode(',',$ids)).'"><div class="fmo-grid" aria-live="polite">';
+            foreach ($ids as $id) echo self::thumb($id);
+            echo '</div><p data-fmo-info role="status"></p><noscript>Vyber obrázky hromadnou akcí v knihovně médií.</noscript>';
+            echo '<label>Co udělat <select name="mode"><option value="convert">Optimalizovat podle doporučení</option><option value="same">Zachovat formát a rozměry</option><option value="preview">Pouze náhled jednoho obrázku</option></select></label>';
+            echo '<details class="fmo-details"><summary>Výjimky pouze pro tento výběr</summary><div class="fmo-fields">';
+            self::fields('job_');
+            echo '</div><label><input type="checkbox" name="force" value="1"> Zahrnout i dříve optimalizované obrázky</label></details>';
+            echo '<p data-fmo-bulk><label><input type="checkbox" name="auto_apply" value="1"> Při výběru více obrázků souhlasím s automatickou výměnou souborů.</label></p>';
+            echo '<input type="hidden" name="accept_charge" value="1"><button class="button button-primary" name="operation" value="prepare">▶ Spustit za 1 kredit za obrázek</button></form></section>';
+        }
+
+        if ($batch && empty($batch['library'])) {
+            echo '<section class="fmo-card"><h2>Dávka</h2><p>Uzavřeno '.esc_html($batch['index'].' / '.count($batch['ids'])).' · '.($batch['index']>=count($batch['ids'])?'Dokončeno':(!empty($batch['paused'])?'Pozastaveno':'Aktivní')).'</p>';
+            if (!empty($batch['results'])) {
+                echo '<div class="fmo-table-wrap"><table class="widefat striped"><thead><tr><th>Příloha</th><th>Výsledek</th></tr></thead><tbody>';
+                foreach ($batch['results'] as $r) echo '<tr><td>'.self::thumb($r['id']).'</td><td>'.esc_html(self::label($r['state']).' '.($r['reason'] ?? '')).'</td></tr>';
+                echo '</tbody></table></div>';
+            }
+            self::form_start();
+            echo '<div class="fmo-actions">';
+            if (!empty($batch['paused']) && $batch['index']<count($batch['ids'])) echo '<button class="button" name="operation" value="resume_batch">▶ Pokračovat</button> ';
+            elseif ($batch['index']<count($batch['ids'])) echo '<button class="button" name="operation" value="stop_batch">■ Zastavit dávku</button> ';
+            if (!$j && (!empty($batch['paused']) || self::finished($j,$batch))) echo '<button class="button" name="operation" value="close_batch">Ukončit dávku</button> ';
+            echo '</div></form></section>';
+        }
+
+        if ($active && (!empty($batch['library']) || (self::finished($j,$batch) && get_option(self::INVENTORY,[])))) {
+            $i=get_option(self::INVENTORY,[]); $run=self::library_summary($batch,$j);
+            echo '<section class="fmo-card"><h2>Průběh optimalizace knihovny</h2>';
+            $labels=['idle'=>'Připraveno','running'=>'Probíhá','paused'=>'Pozastaveno','draining'=>'Dokončuje aktuální obrázek','complete'=>'Dokončeno'];
+            echo '<p><strong>'.esc_html($labels[$run['state']]).'</strong> · '.esc_html($run['scanned'].' / '.$run['total']).' prověřených příloh</p>';
+            if ($run['total']>0) echo '<progress max="'.esc_attr(max(1,$run['total'])).'" value="'.esc_attr(min($run['total'],$run['scanned'])).'" style="width:100%"></progress>';
+            echo '<div class="fmo-summary"><div class="fmo-card"><span>Potvrzeno</span><strong>'.esc_html($run['acked']).'</strong></div><div class="fmo-card"><span>Přeskočeno / neúspěšné</span><strong>'.esc_html($run['skipped'].' / '.$run['failed']).'</strong></div><div class="fmo-card"><span>Skutečná úspora tohoto běhu</span><strong>'.esc_html(size_format($run['saved_bytes'],2)).'</strong></div></div>';
+            if ($j && !empty($batch['library'])) echo self::thumb($j['attachment_id']).esc_html(self::label($j['state']));
+            if (($batch['retry_at']??0)>time()) echo '<p>Automaticky zkusíme pokračovat v '.esc_html(wp_date('H:i:s',$batch['retry_at'])).'.</p>';
+            if ($run['updated']) echo '<p>Poslední změna: '.esc_html(gmdate('Y-m-d H:i:s',$run['updated'])).' UTC</p>';
+            $error=get_option('fmo_remote_last_error','');
+            if ($error && !empty($batch['library'])) echo '<p class="fmo-message">'.esc_html($error).'</p>';
+            if (!empty($batch['library']) && empty($batch['complete'])) {
+                self::form_start();
+                if (!empty($batch['drain'])) echo '<p>Dokončujeme poslední obrázek. Další už nezačneme.</p>';
+                elseif (!empty($batch['paused'])) echo '<button class="button button-primary" name="operation" value="start_library">▶ Pokračovat</button> <button class="button" name="operation" value="reset_library">Ukončit běh</button>';
+                else echo '<button class="button" name="operation" value="pause_library">■ Zastavit po obrázku</button>';
+                echo '</form>';
+            } elseif (self::finished($j,$batch) && $i && empty($i['running'])) {
+                self::form_start();
+                echo '<label>Režim <select name="library_mode"><option value="convert">Doporučený standard</option><option value="same">Zachovat formát a rozměry</option></select></label> ';
+                echo '<p><label><input type="checkbox" name="accept_charge" value="1"> Souhlasím s 1 kreditem za každou přijatou přílohu.</label></p><button class="button button-primary" name="operation" value="start_library">Spustit optimalizaci</button> ';
+                if (!empty($batch['library'])) echo '<button class="button" name="operation" value="reset_library">Uzavřít přehled</button>';
+                echo '</form>';
+            }
+            echo '</section>';
+        }
 
         echo '<section class="fmo-card"><h2>Připojení k AI Engine</h2>';
         if (!$c) {
@@ -868,83 +1007,8 @@ class Remote {
             echo '</section>';
         }
 
-        if ($active) {
-            $i=get_option(self::INVENTORY,[]); $run=self::library_summary($batch,$j);
-            echo '<section class="fmo-card"><h2>Průběh optimalizace knihovny</h2>';
-            $labels=['idle'=>'Připraveno','running'=>'Probíhá','paused'=>'Pozastaveno','draining'=>'Dokončuje aktuální obrázek','complete'=>'Dokončeno'];
-            echo '<p><strong>'.esc_html($labels[$run['state']]).'</strong> · '.esc_html($run['scanned'].' / '.$run['total']).' prověřených příloh</p>';
-            if ($run['total']>0) echo '<progress max="'.esc_attr(max(1,$run['total'])).'" value="'.esc_attr(min($run['total'],$run['scanned'])).'" style="width:100%"></progress>';
-            echo '<div class="fmo-summary"><div class="fmo-card"><span>Potvrzeno</span><strong>'.esc_html($run['acked']).'</strong></div><div class="fmo-card"><span>Přeskočeno / neúspěšné</span><strong>'.esc_html($run['skipped'].' / '.$run['failed']).'</strong></div><div class="fmo-card"><span>Skutečná úspora tohoto běhu</span><strong>'.esc_html(size_format($run['saved_bytes'],2)).'</strong></div></div>';
-            if ($j && !empty($batch['library'])) echo '<p>Aktuální příloha #'.esc_html($j['attachment_id']).' · '.esc_html($j['state']).'</p>';
-            if ($run['updated']) echo '<p>Poslední změna: '.esc_html(gmdate('Y-m-d H:i:s',$run['updated'])).' UTC</p>';
-            $error=get_option('fmo_remote_last_error','');
-            if ($error && !empty($batch['library'])) echo '<p class="fmo-message">'.esc_html($error).'</p>';
-            echo '<p>Dávky po 10 přílohách, přenos po jednom. Pozastavení dokončí aktuální obrázek; reset nevrací soubory ani kredity. Práce pokračuje přes cron i po zavření stránky.</p>';
-            if (!empty($batch['library']) && empty($batch['complete'])) {
-                self::form_start();
-                echo '<button class="button button-primary" name="operation" value="start_library">Pokračovat</button> <button class="button" name="operation" value="pause_library">Pozastavit</button> <button class="button" name="operation" value="reset_library">Reset</button></form>';
-            } elseif (self::finished($j,$batch) && $i && empty($i['running'])) {
-                self::form_start();
-                echo '<label>Režim <select name="library_mode"><option value="convert">Doporučený standard</option><option value="same">Zachovat formát a rozměry</option></select></label> ';
-                echo '<p><label><input type="checkbox" name="accept_charge" value="1"> Souhlasím s 1 kreditem za každou přijatou přílohu.</label></p><button class="button button-primary" name="operation" value="start_library">Spustit optimalizaci</button> ';
-                if (!empty($batch['library'])) echo '<button class="button" name="operation" value="reset_library">Reset</button>';
-                echo '</form>';
-            }
-            echo '</section>';
-        }
-
-        if ($active && self::finished($j,$batch)) {
-            echo '<details class="fmo-card"'.(!empty($_GET['fmo_ids'])?' open':'').'><summary>Test obrázku nebo ruční výběr</summary><p>Vyber obrázky hromadnou akcí v knihovně médií (seznam), nebo zadej až 50 ID.</p><div class="fmo-actions"><a class="button" href="'.esc_url(admin_url('upload.php?mode=list')).'">Knihovna médií</a></div>';
-            $inventory=get_option(self::INVENTORY,[]);
-            $ids=sanitize_text_field(wp_unslash($_GET['fmo_ids'] ?? implode(',',array_slice((array)($inventory['candidates'] ?? []),0,50))));
-            if (!empty($_GET['fmo_truncated'])) echo '<p>Výběr byl omezen na prvních 50 příloh.</p>';
-            self::form_start();
-            echo '<div class="fmo-fields"><p><label>ID příloh <input type="text" name="attachment_ids" value="'.esc_attr($ids).'" required></label></p>';
-            echo '<p><label>Režim <select name="mode"><option value="convert">Optimalizace podle pravidel včetně konverze</option><option value="same">Zachovat URL, formát a rozměry</option><option value="preview">Stažitelný náhled bez výměny (jedna příloha)</option></select></label></p></div>';
-            echo '<details class="fmo-details"><summary>Výjimky pouze pro tento výběr</summary><div class="fmo-fields">';
-            self::fields('job_');
-            echo '</div></details>';
-            echo '<div class="fmo-checks"><p><label><input type="checkbox" name="force" value="1"> Záměrně znovu optimalizovat již optimalizované obrázky</label></p>';
-            echo '<p><label><input type="checkbox" name="accept_charge" value="1" required> Souhlasím s účtováním 1 kreditu za přijetí každého obrázku do fronty.</label></p>';
-            echo '<p><label><input type="checkbox" name="auto_apply" value="1"> U dávky po ověření výsledků automaticky vyměnit soubory (nejprve otestuj jeden).</label></p></div>';
-            echo '<button class="button" name="operation" value="test_first">Test prvního obrázku</button> <button class="button button-primary" name="operation" value="prepare">Zařadit k optimalizaci</button></form></details>';
-        }
-
-        if ($batch && empty($batch['library'])) {
-            echo '<section class="fmo-card"><h2>Dávka</h2><p>Uzavřeno '.esc_html($batch['index'].' / '.count($batch['ids'])).' · '.(!empty($batch['paused'])?'Pozastaveno':'Aktivní').'</p>';
-            if (!empty($batch['results'])) {
-                echo '<div class="fmo-table-wrap"><table class="widefat striped"><thead><tr><th>Příloha</th><th>Výsledek</th></tr></thead><tbody>';
-                foreach ($batch['results'] as $r) echo '<tr><td>#'.esc_html($r['id']).'</td><td>'.esc_html($r['state'].' '.($r['reason'] ?? '')).'</td></tr>';
-                echo '</tbody></table></div>';
-            }
-            self::form_start();
-            echo '<div class="fmo-actions">';
-            if (!empty($batch['paused'])) echo '<button class="button" name="operation" value="resume_batch">Pokračovat v dávce</button> ';
-            elseif ($batch['index']<count($batch['ids'])) echo '<button class="button" name="operation" value="stop_batch">Pozastavit dávku</button> ';
-            if (!$j) echo '<button class="button" name="operation" value="close_batch">Ukončit dávku</button> ';
-            echo '</div></form></section>';
-        }
-
-        if ($j && empty($batch['library'])) {
-            echo '<section class="fmo-card"><h2>Úloha</h2><p>ID přílohy: <strong>'.esc_html($j['attachment_id']).'</strong> · Stav: <strong>'.esc_html($j['state']).'</strong></p>';
-            if (!empty($j['result']['after_bytes'])) echo '<div class="fmo-summary"><div class="fmo-card"><span>Původní velikost</span><strong>'.esc_html(size_format($j['bytes'],2)).'</strong></div><div class="fmo-card"><span>Výsledek</span><strong>'.esc_html(size_format($j['result']['after_bytes'],2)).'</strong></div></div>';
-            if (!empty($j['result']['after_bytes'])) echo '<p>Rozdíl: '.esc_html(size_format(max(0,$j['bytes']-$j['result']['after_bytes']),2)).' ('.esc_html(number_format(100*max(0,$j['bytes']-$j['result']['after_bytes'])/max(1,$j['bytes']),2)).' %). Skutečná úspora pouze po potvrzené výměně.</p>';
-            if (!empty($j['result']['width'])) echo '<p>Výstup: '.esc_html($j['result']['width'].' × '.$j['result']['height'].' · '.$j['result']['mime']).'</p>';
-            $error=get_option('fmo_remote_last_error','');
-            if ($error) echo '<p class="fmo-message" role="alert">'.esc_html($error).'</p>';
-            $preview=!empty($j['preview']) || ($j['mode'] ?? '')==='preview';
-            if ($preview) echo '<p>Náhled konverze – originál se nemění. Nezapočítává se jako skutečná úspora.</p>';
-            self::form_start();
-            echo '<div class="fmo-actions"><button class="button" name="operation" value="poll">Aktualizovat stav</button> ';
-            if ($preview) {
-                if ($j['state']==='ready') echo '<button class="button button-primary" name="operation" value="download_preview">Stáhnout náhled</button> ';
-            } elseif ($j['state']==='ready') echo '<button class="button button-primary" name="operation" value="apply">Potvrdit nahrazení souboru</button> ';
-            if (in_array($j['state'],self::TERMINAL,true) || ($preview && $j['state']==='ready'))
-                echo '<button class="button" name="operation" value="clear">Uzavřít úlohu</button>';
-            elseif (!empty($j['id']) && empty($j['migration']) && $j['state']!=='processing')
-                echo '<button class="button" name="operation" value="cancel">Zrušit úlohu (bez vrácení kreditu)</button>';
-            echo '</div></form></section>';
-        }
-        echo '<span hidden data-fmo-poll="'.(($active && (!empty(get_option(self::INVENTORY,[])['running']) || self::library_active($batch,$j) || ($j && empty($batch['library']) && !in_array($j['state'] ?? '',self::TERMINAL,true))))?'1':'0').'"></span></div>';
+        $running=!empty(get_option(self::INVENTORY,[])['running']) || self::library_active($batch,$j)
+            || (empty($batch['library']) && empty($batch['paused']) && empty($j['paused']) && !self::finished($j,$batch));
+        echo '<span hidden data-fmo-poll="'.(($active && $running)?'1':'0').'"></span></div>';
     }
 }

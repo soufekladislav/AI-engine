@@ -1,11 +1,11 @@
 {
   "slug": "fresh-media-optimalizer",
-  "version": "2.1.0-beta.7",
-  "package": "https://www.freshcrackers.cz/wp-content/uploads/fresh-crackers/fresh-media-optimalizer/fresh-media-optimalizer.zip",
-  "sha256": "6d0dc111729af76db1d96307f617a951ee07fbb537b2a49826fe71ada55a56e3",
+  "version": "2.1.0-beta.8",
+  "sha256": "34de9a032e1bc15afc347f076e4ab4ff34359f935b61e673cdcb4981439a80c8",
   "requires": "6.2",
   "requires_php": "7.4",
   "homepage": "https://freshcrackers.cz/nase-pluginy/fresh-media-optimalizer/",
-  "description": "Fresh Media – centrální optimalizace obrázků (beta).",
-  "changelog": "Automatická pilotní fronta knihovny, Start/Pozastavit/Reset, živý stav, ruční kontrola updateru."
+  "description": "Pilot AI Engine; ruční vzorek, žádná lokální komprese.",
+  "changelog": "Výběr miniatur, české stavy, zastavení a opakování úlohy. Pilotní verze.",
+  "package": "https://www.freshcrackers.cz/wp-content/uploads/fresh-crackers/fresh-media-optimalizer/fresh-media-optimalizer.zip"
 }
