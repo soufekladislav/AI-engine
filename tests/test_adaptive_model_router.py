@@ -184,6 +184,11 @@ def test_registry_verify_route_budget_and_historical_tariff(monkeypatch):
         tariff_id=cost.tariff_version_id
     assert client.post(update_url,headers=auth,data=dict(form,revision=revision,enabled="on",output_price="20")).status_code==303
     with api.SessionLocal() as db:
+        def coding(provider):
+            return ranked_candidates(db,"coding","auto","Implement a small function",1200,None,context={"coding_provider":provider})[0]
+        assert coding("openai")
+        assert not coding("deepseek")
+    with api.SessionLocal() as db:
         r=db.get(ModelRoute,id)
         assert r.enabled
         candidates,rows=ranked_candidates(db,"chat","auto","Ahoj",1200,0.00001)

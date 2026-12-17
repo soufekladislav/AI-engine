@@ -132,6 +132,9 @@ def ranked_candidates(db, task_type, quality, prompt, max_output_tokens, max_cos
         provider_guard = provider_guard_state(db, route.provider)
         route_guard = route_guard_state(db, route.code)
         reasons = []
+        # Optional restriction only. Never bypass capability, cost or provider guards.
+        if task == "coding" and "coding_provider" in (context or {}) and route.provider != context["coding_provider"]:
+            reasons.append("coding_provider_mismatch")
         test_override = allow_disabled_test and force_route_code == route.code
 
         if not route.enabled and not test_override:
