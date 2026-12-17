@@ -26,6 +26,10 @@ function selected($a,$b,$echo=false) { return $a===$b ? 'selected' : ''; }
 function sanitize_text_field($s) { return strip_tags($s); }
 function wp_unslash($s) { return $s; }
 function size_format($s) { return (string)$s; }
+function wp_enqueue_media() {}
+function wp_get_attachment_url($id) {return 'https://example.test/linda.png';}
+function wp_get_attachment_image($id,$size) {return '<img src="thumb.png">';}
+function wp_date($format,$time) {return date($format,$time);}
 function wp_enqueue_script(...$args) {}
 function wp_enqueue_style(...$args) { $GLOBALS['assets'][] = $args[0]; }
 require $argv[1];
@@ -61,19 +65,30 @@ class WordPressUX(unittest.TestCase):
         self.assertNotIn('value="apply"',ready)
         self.assertNotIn('value="prepare"',ready)
 
-        expired=render({"fmo_remote_connection":{"state":"active"},"fmo_remote_job":{"state":"expired","attachment_id":8216,"bytes":3097717,"result":{"after_bytes":3068618}}})
+        expired=render({"fmo_remote_connection":{"state":"active"},"fmo_remote_job":{"state":"expired","key":"old","attachment_id":8216,"bytes":3097717,"result":{"after_bytes":3068618}}})
         self.assertIn('value="prepare"',expired)
-        self.assertIn('value="test_first"',expired)
+        self.assertIn('value="repeat"',expired)
+        self.assertIn('Vypršel časový limit',expired)
+        self.assertNotIn('expired',expired)
+        self.assertNotIn('8216',expired)
+        self.assertIn('linda.png',expired)
+        self.assertIn('thumb.png',expired)
+        queued=render({"fmo_remote_connection":{"state":"active"},"fmo_remote_job":{"state":"queued","attachment_id":1,"id":"job"}})
+        self.assertIn('value="cancel"',queued)
+        self.assertNotIn('value="repeat"',queued)
+        self.assertIn('Čeká ve frontě',queued)
         self.assertIn('value="inventory"',expired)
         recovering=render({"fmo_remote_connection":{"state":"active"},"fmo_remote_job":{"state":"failed","attachment_id":1,"migration":{"phase":"prepared"}}})
         self.assertNotIn('value="prepare"',recovering)
         inventory=render({"fmo_remote_connection":{"state":"active"},"fmo_remote_inventory":{"total":120,"scanned":100,"local":90,"eligible":80,"marked":10,"bytes":2000000,"potential_bytes":1000000,"candidates":[11,12],"running":True}})
-        self.assertIn('value="11,12"',inventory)
+        self.assertIn('data-fmo-picker',inventory)
+        self.assertNotIn('value="11,12"',inventory)
         self.assertIn('Analýza probíhá',inventory)
 
         completed=render({"fmo_remote_connection":{"state":"active"},"fmo_remote_inventory":{"total":12,"scanned":12,"local":12,"eligible":12,"marked":0,"bytes":2000000,"potential_bytes":1000000,"candidates":[11,12],"running":False}})
         self.assertIn('value="start_library"',completed)
         running=render({"fmo_remote_connection":{"state":"active"},"fmo_remote_batch":{"library":True,"ids":[11,12],"index":0,"total":12,"scanned":0,"acked":0,"skipped":0,"failed":0}})
-        for marker in ('value="start_library"','value="pause_library"','value="reset_library"'):
-            self.assertIn(marker,running)
+        self.assertIn('value="pause_library"',running)
+        self.assertNotIn('value="start_library"',running)
+        self.assertNotIn('value="reset_library"',running)
         self.assertNotIn('value="prepare"',running)

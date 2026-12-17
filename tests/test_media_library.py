@@ -15,6 +15,13 @@ function delete_option($k){unset($GLOBALS['o'][$k]);return true;}
 function get_post_meta($id,$key,$single=true){return $key==='_fmo_optimized_sha'?'already':null;}
 function get_post_mime_type($id){return 'image/jpeg';}
 function update_post_meta($id,$key,$value){return true;}
+function wp_next_scheduled($name){return false;}
+function wp_schedule_event(...$args){}
+function wp_json_encode($v){return json_encode($v);}
+function wp_safe_remote_request($url,$args){$GLOBALS['calls'][]=$url; return array_shift($GLOBALS['responses']);}
+function is_wp_error($r){return false;}
+function wp_remote_retrieve_response_code($r){return $r[0];}
+function wp_remote_retrieve_body($r){return json_encode(['state'=>$r[1]]);}
 class DB {
  public $posts='wp_posts';public $last_error='';
  function prepare($sql,...$args){return $args;}
@@ -49,6 +56,22 @@ check(!get_option($k)['paused'] && get_option($jk)['key']==='known','resume pres
 $j=get_option($jk);$j['admission_rejected']=true;update_option($jk,$j);
 call_private('library_control','reset_library');
 check(!get_option($k)&&!get_option($jk),'known rejected admission can be reset without a new debit');
+update_option($k,$b);
+update_option($jk,['attachment_id'=>1,'state'=>'local','key'=>'known','admission_started'=>true]);
+for ($n=1;$n<=4;$n++) {
+    call_private('pause_on_error',new RuntimeException('busy',503));
+    check((bool)get_option($k)['paused']===($n===4),'only pause after 3 retries');
+    check(get_option($jk)['key']==='known','never change admission key');
+}
+delete_option($k);
+update_option('fmo_remote_connection',['token'=>'fixture']);
+update_option($jk,['id'=>'job','state'=>'processing','key'=>'known','stopping'=>true]);
+$GLOBALS['responses']=[[409,''],[200,'processing'],[200,'cancelled']];
+call_private('advance');
+check(get_option($jk)['stopping']===true,'must wait for encoder');
+call_private('advance');
+check(get_option($jk)['state']==='cancelled','cancel confirmed');
+check(count($GLOBALS['calls'])===3 && substr($GLOBALS['calls'][2],-7)==='/cancel','no new submission');
 '''
 class LibraryTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("php"),"PHP CLI required")
