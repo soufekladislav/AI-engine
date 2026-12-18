@@ -64,3 +64,26 @@
 .admin-shell .registry-editor-row>td{padding:16px;background:var(--surface,#f8f9fa)}
 .admin-shell .registry-editor-row form{margin:8px 0}
 .admin-shell .catalog-table button{min-height:32px;white-space:nowrap}
+
+/* 0.8.25 unified model management */
+.admin-shell .model-summary{display:flex;flex-wrap:wrap;gap:7px;margin:12px 0}
+.admin-shell .model-filter-chip{background:#fff;border:1px solid var(--line);border-radius:8px;padding:8px 11px;color:var(--ink);font:inherit;cursor:pointer}
+.admin-shell .model-filter-chip.selected{background:#eef3df;border-color:var(--fc-color-primary,#9ec415);font-weight:600}
+.admin-shell .model-filter-chip strong{margin-left:5px}
+.admin-shell .model-filters{display:flex;gap:12px;flex-wrap:wrap;align-items:end;margin:12px 0}
+.admin-shell .model-filters label{display:grid;gap:4px;min-width:165px}
+.admin-shell .model-filters input,.admin-shell .model-filters select{padding:9px 10px;border:1px solid var(--line);border-radius:8px;min-width:0;background:#fff;color:var(--ink)}
+.admin-shell .model-bulk{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:10px 0;border-top:1px solid var(--line)}
+.admin-shell .model-bulk-info{display:grid;gap:2px}
+.admin-shell .model-bulk-info small{color:var(--muted)}
+.admin-shell .model-hub-table{min-width:760px}
+.admin-shell .model-hub-table tr[hidden]{display:none}
+.admin-shell .model-hub-table td{vertical-align:middle}
+.admin-shell .model-hub-table td:nth-child(2){min-width:165px}
+.admin-shell .model-row-actions,.admin-shell .model-detail-top{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.admin-shell .model-inline-form{display:inline-flex!important;margin:0!important}
+.admin-shell .model-row-actions button{white-space:nowrap;min-height:34px;padding:7px 10px}
+.admin-shell .model-hub-table .model-row-actions{min-width:178px}
+.admin-shell .model-detail-top{gap:12px;margin-bottom:8px}
+.admin-shell .model-detail-top small{display:inline}
+@media(max-width:700px){.admin-shell .model-hub .panelhead{flex-wrap:wrap}.admin-shell .model-filters label{flex:1;min-width:120px}.admin-shell .registry-editor-row>td>details,.admin-shell .model-detail-top{max-width:calc(100vw - 85px)}}

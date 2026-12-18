@@ -129,6 +129,7 @@ CREATE TABLE model_routes (
 	reasoning_profile VARCHAR(40),
 	verification_state VARCHAR(20),
 	verified_at DATETIME,
+	archived_at DATETIME,
 	input_usd_per_million FLOAT NOT NULL, 
 	output_usd_per_million FLOAT NOT NULL, 
 	created_at DATETIME NOT NULL, 

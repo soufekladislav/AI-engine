@@ -27,9 +27,18 @@ def route_revision(route):
     material = [route.id, route.provider, route.model_name, route.enabled, route.quality,
                 route.priority, route.capabilities, route.routing_profile_json,
                 route.reasoning_profile, route.input_usd_per_million, route.output_usd_per_million,
-                route.verification_state, stamp(route.verified_at), stamp(route.updated_at)]
+                route.verification_state, stamp(route.verified_at), stamp(route.archived_at), stamp(route.updated_at)]
     return hashlib.sha256(json.dumps(material, ensure_ascii=False).encode()).hexdigest()
 
+
+
+def test_in_progress(row):
+    if row.verification_state != "testing" or not row.updated_at:
+        return False
+    stamp = row.updated_at
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - stamp < timedelta(minutes=5)
 
 def new_code(provider, model):
     stem = re.sub(r"[^a-z0-9-]+", "-", model.lower()).strip("-")
@@ -123,6 +132,8 @@ def update_route(db, row, form, *, price_source="operator_configured"):
             raise ValueError("Ověření probíhá. Zkus změnu po jeho dokončení.")
     values = form_values(form, row)
     enabled = form.get("enabled") == "on"
+    if row.archived_at is not None and enabled:
+        raise ValueError("Archivovaný model nejprve obnov.")
     policy_changed = values["reasoning_profile"] != (row.reasoning_profile or "auto")
     if row.provider != "mock":
         if policy_changed and enabled:
@@ -141,7 +152,7 @@ def update_route(db, row, form, *, price_source="operator_configured"):
     return row
 
 
-def verify_route(db, model_id, revision, providers):
+def verify_route(db, model_id, revision, providers, *, activate_on_success=False):
     """Single exact-route paid probe, shared by manual and queued verification."""
     from sqlalchemy import update
     from app.engine import create_job, execute_job, fail_job_safely
@@ -154,7 +165,7 @@ def verify_route(db, model_id, revision, providers):
                     .execution_options(populate_existing=True))
     if row is None:
         return 404, "Model nenalezen.", None
-    if row.enabled or row.provider == "mock" or revision != route_revision(row):
+    if row.enabled or row.archived_at is not None or row.provider == "mock" or revision != route_revision(row):
         return 409, "Ověření je určeno pro neaktivní model. Obnov stránku.", None
     if row.verification_state == "testing":
         stamp = row.updated_at
@@ -175,7 +186,7 @@ def verify_route(db, model_id, revision, providers):
     db.commit()
     db.refresh(row)
     before = route_revision(row)
-    req = EngineRequest(source="admin-model-test", task_type="chat", quality="best",
+    req = EngineRequest(source="admin-model-test", task_type="chat", quality="economy",
                         prompt="Odpověz jediným slovem: OK",
                         max_output_tokens=TEST_MAX_TOKENS, max_cost_usd=TEST_BUDGET_USD)
     job = create_job(db, req, claim_sync=True)
@@ -193,8 +204,55 @@ def verify_route(db, model_id, revision, providers):
     if row and route_revision(row) == before:
         row.verification_state = "passed" if completed else "failed"
         row.verified_at = datetime.now(timezone.utc) if completed else None
+        # The same explicitly authorised probe can activate atomically. Do not
+        # activate after a new shutdown notice or a concurrent archive/edit.
+        can_activate = (completed and activate_on_success and row.archived_at is None
+                        and not retired_for_provider(row.provider, row.model_name, provider, db=db))
+        if can_activate:
+            row.enabled = True
         db.commit()
-        return (200 if completed else 422), ("Model ověřen. Nyní jej můžeš aktivovat." if completed else
+        return (200 if completed else 422), (("Model ověřen a aktivován." if can_activate else
+                "Model ověřen. Aktivace zůstala vypnutá.") if completed else
                 "Ověření se nezdařilo. Zkontroluj cenu, API přístup a detail testu."), job_id
     db.rollback()
     return 409, "Během testu se změnila konfigurace. Ověření zopakuj.", job_id
+
+
+def model_action(db, row, action, revision, providers):
+    """Direct admin actions; history and stable route code remain intact."""
+    if revision != route_revision(row):
+        raise ValueError("Nastavení se mezitím změnilo. Obnov stránku.")
+    if row.provider == "mock":
+        raise ValueError("Lokální testovací model se zde nespravuje.")
+    from app.model_catalog import retired_for_provider
+    retired = retired_for_provider(row.provider, row.model_name, providers.get(row.provider), db=db)
+    if action == "archive":
+        row.enabled = False
+        row.archived_at = datetime.now(timezone.utc)
+        row.verification_state = "pending"
+        row.verified_at = None
+    elif action == "restore":
+        if retired:
+            raise ValueError("Model je v oficiálním API ukončen. Nejdříve ověř životní cyklus.")
+        if row.archived_at is None:
+            raise ValueError("Model není archivovaný.")
+        row.archived_at = None
+        row.enabled = False
+        row.verification_state = "pending"
+        row.verified_at = None
+    elif action == "disable":
+        row.enabled = False
+        if row.verification_state == "testing":
+            row.verification_state = "pending"
+            row.verified_at = None
+    elif action == "enable":
+        adapter = providers.get(row.provider)
+        if (row.archived_at is not None or retired or row.verification_state != "passed"
+                or not adapter or not adapter.available()
+                or not (row.input_usd_per_million > 0 or row.output_usd_per_million > 0)):
+            raise ValueError("Model nelze aktivovat bez úspěšného ověření, ceny a dostupného klíče.")
+        row.enabled = True
+    else:
+        raise ValueError("Neznámá akce.")
+    row.updated_at = datetime.now(timezone.utc)
+    return row

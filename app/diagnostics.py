@@ -19,7 +19,7 @@ from app.provider_guard import all_provider_guards
 from app.admin_alerts import list_admin_alerts
 from app.fresh_key import provider_status
 
-VERSION = '0.8.24'
+VERSION = '0.8.25'
 EXTS = {'.py', '.html', '.css', '.js', '.json', '.md', '.txt', '.ini'}
 EXCLUDED = {'.env', '.db', '.sqlite', '.sqlite3', 'stderr.log', 'stdout.log', '.htaccess'}
 MAX_FILE = 300_000
@@ -141,7 +141,8 @@ def report(db, include_jobs=True):
                     'routing_profile': effective_model_profile(r),
                     'reasoning_profile': r.reasoning_profile or 'auto',
                     'verification_state': r.verification_state or 'legacy',
-                    'verified_at': r.verified_at.isoformat() if r.verified_at else None} for r in routes],
+                    'verified_at': r.verified_at.isoformat() if r.verified_at else None,
+                    'archived_at': r.archived_at.isoformat() if r.archived_at else None} for r in routes],
         'capability_definitions': [{'code':c.code, 'label':c.label, 'description':c.description,
                                     'enabled': (
                                         bool(media_caps.get('image_generation',{}).get('openai')) if c.code == 'image_generation' else

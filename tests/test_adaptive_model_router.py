@@ -111,7 +111,7 @@ def test_additive_schema_migration():
         conn.execute(text("INSERT INTO model_routes VALUES (1, NULL, 1, 0.7)"))
     ensure_schema_upgrades(db)
     ensure_schema_upgrades(db)
-    assert {"reasoning_profile", "verification_state", "verified_at"} <= {x["name"] for x in inspect(db).get_columns("model_routes")}
+    assert {"reasoning_profile", "verification_state", "verified_at", "archived_at"} <= {x["name"] for x in inspect(db).get_columns("model_routes")}
     with db.connect() as conn:
         assert conn.execute(text("SELECT enabled,input_usd_per_million,verification_state FROM model_routes WHERE id=1")).one() == (1,0.7,None)
 

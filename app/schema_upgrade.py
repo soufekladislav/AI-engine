@@ -106,6 +106,7 @@ def ensure_schema_upgrades(engine):
             'reasoning_profile': 'VARCHAR(40) NULL',
             'verification_state': 'VARCHAR(20) NULL',
             'verified_at': 'DATETIME NULL',
+            'archived_at': 'DATETIME NULL',  # 0.8.25 non-destructive archive
         }.items():
             if name in columns:
                 continue

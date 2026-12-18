@@ -141,6 +141,8 @@ def ranked_candidates(db, task_type, quality, prompt, max_output_tokens, max_cos
 
         if retired_for_provider(route.provider, route.model_name, provider, manual_entries=lifecycle_overrides.get(route.provider, {})):
             reasons.append("provider_model_retired")
+        if route.archived_at is not None:
+            reasons.append("route_archived")
         if not route.enabled and not test_override:
             reasons.append("route_disabled")
         if route.verification_state in {"pending", "failed", "testing"} and not test_override:
