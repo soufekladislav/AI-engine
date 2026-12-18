@@ -2191,6 +2191,9 @@ register_media(app, customer_required)
 from app.customer_ux import register_customer_ux
 register_customer_ux(app, customer_required)
 
+from app.analytics import register_analytics
+register_analytics(app, require_admin, require_fresh_key_api_key)
+
 # Fresh Key is registered only after both API and customer guards exist.
 from app.fresh_key import register_fresh_key
 register_fresh_key(app, require_fresh_key_api_key, customer_required)

@@ -20,6 +20,7 @@ files += ["app/model_admin.py", "app/model_policy.py", "app/routing_intent.py",
           "docs-adaptive-router-56.md"]
 files += ["app/model_catalog.py", "app/seed.py", "app/worker.py", "docs-model-catalog-56.md"]
 files += ["docs-model-management-0825.md"]
+files += ["app/analytics.py", "app/templates/admin_analytics.html", "docs-analytics.md"]
 assert len(files) == len(set(files))
 version=re.search(r"^VERSION = ['\"]([^'\"]+)['\"]",(root/"app/diagnostics.py").read_text(),re.M).group(1)
 assert re.fullmatch(r"\d+\.\d+\.\d+",version)
@@ -34,3 +35,4 @@ digest=hashlib.sha256(archive.read_bytes()).hexdigest()
 manifest={"version":version,"archive":archive.name,"sha256":digest,"kind":"source-overlay","source_commit":subprocess.check_output(["git","rev-parse","HEAD"],cwd=root,text=True).strip(),"files":files}
 (dest/"manifest.json").write_text(json.dumps(manifest,ensure_ascii=False,indent=2)+"\n")
 with zipfile.ZipFile(archive) as z:assert z.testzip() is None and sorted(z.namelist())==sorted(files)
+

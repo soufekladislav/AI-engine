@@ -19,7 +19,7 @@ from app.provider_guard import all_provider_guards
 from app.admin_alerts import list_admin_alerts
 from app.fresh_key import provider_status
 
-VERSION = '0.8.25'
+VERSION = '0.8.26'
 EXTS = {'.py', '.html', '.css', '.js', '.json', '.md', '.txt', '.ini'}
 EXCLUDED = {'.env', '.db', '.sqlite', '.sqlite3', 'stderr.log', 'stdout.log', '.htaccess'}
 MAX_FILE = 300_000
@@ -365,3 +365,4 @@ def live_manifest(db, section="overview", source="", job_id="", limit=30, offset
     result["pagination"] = {"total": total, "offset": offset, "limit": limit,
                             "next_offset": offset+limit if offset+limit<total and offset+limit<=10000 else None}
     return result
+

@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Analytika · Fresh AI Engine{% endblock %}
+{% block head %}
+<style>
+.analytics-row{display:grid;grid-template-columns:minmax(150px,1fr) minmax(180px,1.3fr) auto auto;gap:14px;align-items:end;padding:14px 0;border-bottom:1px solid var(--border,#e5e7eb)}
+.analytics-row:last-child{border-bottom:0}
+.analytics-row small{display:block;overflow-wrap:anywhere}
+.analytics-row label{margin:0}
+.analytics-row .analytics-enabled{display:flex;align-items:center;gap:8px;align-self:center;white-space:nowrap}
+.analytics-row .analytics-enabled input{width:auto;margin:0}
+@media(max-width:850px){.analytics-row{grid-template-columns:1fr 1fr}.analytics-app,.analytics-id{grid-column:1/-1}}
+</style>
+{% endblock %}
+{% block content %}
+<header><div><h1>Analytika</h1><p>Centrální nastavení Google Analytics 4 pro aplikace Fresh.</p></div></header>
+{% for category,message in get_flashed_messages(with_categories=true) %}
+<p class="notice" role="status">{{ message }}</p>
+{% endfor %}
+{% if error %}<p class="notice warn" role="alert">{{ error }}</p>{% endif %}
+<section class="panel">
+  <h2>Měření aplikací</h2>
+  <p>Vlož ID měření z datového streamu GA4 (G-XXXXXXXXXX). Zapnutí povolí konfiguraci pro aplikaci, která má integrovaný analytický modul a souhlas uživatele.</p>
+  {% for row in rows %}
+  <form class="analytics-row" method="post" action="{{ url_for('admin_analytics_save') }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="app_code" value="{{ row.code }}">
+    <div class="analytics-app"><strong>{{ row.name }}</strong><small>{{ row.domain or row.code }}</small></div>
+    <label class="analytics-id">ID měření<input name="measurement_id" aria-label="ID měření – {{ row.name }}" placeholder="G-XXXXXXXXXX" value="{{ row.measurement_id }}" maxlength="34" autocomplete="off" spellcheck="false"></label>
+    <label class="analytics-enabled"><input type="checkbox" name="enabled" value="1" {% if row.enabled %}checked{% endif %}> Zapnuto</label>
+    <button type="submit">Uložit</button>
+  </form>
+  {% endfor %}
+</section>
+{% endblock %}
