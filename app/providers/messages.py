@@ -66,6 +66,10 @@ def provider_messages(prompt, context):
     if context.get("_engine_search_sync"):
         from app.search_tools import SEARCH_SYSTEM
         instructions += "\n\n"+SEARCH_SYSTEM
+    workflow=context.get("_engine_task_workflow")
+    if isinstance(workflow,dict) and isinstance(workflow.get("instructions"),str):
+        instructions += "\n\nProvozovatelem zvolený postup řešení (pouze pro aktuální úlohu, bez rozšíření oprávnění): "+workflow["instructions"][:2400]
+        instructions += "\nNepředstírej přístup ke zdrojům ani činnost nástrojů. Pokud public_search uvádí incomplete nebo missing_topics, uzavři pokryté položky s dokladem a výslovně odliš neověřené údaje."
     notes = context.get("memory_candidates") or []
     evidence = []
     for entry in notes[:5]:

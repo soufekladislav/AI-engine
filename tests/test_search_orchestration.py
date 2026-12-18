@@ -488,3 +488,114 @@ def test_public_facts_and_referenced_lookup_regression():
     assert not s.plan_operation('Dohledej mi to prosím.',{'conversation':history,'attachments':[{}]},'chat.auto')['wanted']
     assert not s.plan_operation('Jak funguje marketingová strategie?',{},'chat.auto')['wanted']
     assert not s.plan_operation('Jaké jsou platy politiků bez internetu?',{},'chat.auto')['wanted']
+
+
+def test_task_workflow_profiles_and_salary_query_coverage():
+    from app import task_workflows as w
+    from datetime import datetime,timezone
+    history=[{"role":"user","content":q} for q in (
+        "Jaké jsou platy veřejných cinitelu a politiků v ČR?",
+        "Dohledej mi to prosím.",
+        "Tak to jsi mi moc nepomohl.",
+        "Tak bys měl být trochu nachytřený. Už víš kde hledat platy poslanců a politiků a dohledáš mi je?")]
+    prompt="No a připravíš mi tabulku s přehledem? poslanci, senátoři, ministři, soudci, prezident, 1. dáma, europoslanci a další funkce..."
+    plan=s.plan_operation(prompt,{"conversation":history},"chat.auto")
+    assert plan["wanted"]
+    queries,topics=w.queries(plan,prompt,history,w.default("overview"))
+    assert 2<=len(queries)<=3
+    assert all(len(q)<=128 for q in queries)
+    assert all(x in " ".join(queries) for x in topics)
+    assert all(str(datetime.now(timezone.utc).year) in q for q in queries)
+    assert "nachytreny" not in " ".join(queries)
+    assert w.queries(s.plan_operation("Najdi heslo k API",{},"chat.auto"),"Najdi heslo k API",[],w.default("research"))[0]==[]
+    assert w.queries(s.plan_operation("Rešerše statistiky",{"attachments":[{"text":"private"}]},"chat.auto"),"Rešerše statistiky",[],w.default("research"))[0]==[]
+    assert not s.plan_operation("Ahoj",{},"chat.auto")["wanted"]
+    with pytest.raises(ValueError):w.validate("overview",{"enabled":True,"max_calls":99,"instructions":"x"})
+
+
+def test_multiple_search_cost_records_and_cap(monkeypatch):
+    import os
+    if not os.getenv("DATABASE_URL","").startswith("sqlite:"):pytest.skip("disposable SQLite only")
+    import flask_app as api
+    from app.models import JobAttempt,ModelRoute,RuntimeSetting
+    from app.cost_models import AttemptCostRecord
+    from app import task_workflows as w
+    from sqlalchemy import select
+    monkeypatch.setattr(api.settings,"fresh_chat_engine_key","synthetic-workflow-chat")
+    monkeypatch.setattr(api.settings,"search_enabled",True)
+    monkeypatch.setattr(api.settings,"search_provider","deepseek")
+    monkeypatch.setattr(api.settings,"deepseek_search_api_key","synthetic-key")
+    with api.SessionLocal() as db:
+        route=db.scalar(select(ModelRoute).where(ModelRoute.provider=="openai"))
+        route.enabled=True;route.input_usd_per_million=1;route.output_usd_per_million=1
+        db.commit()
+        w.save(db,"overview",{"enabled":True,"max_calls":3,"instructions":"Zkontroluj všechny položky."})
+        assert w.get(db,"overview")["max_calls"]==3
+    candidate=SimpleNamespace(route=route,estimated_cost_usd=.005,score=100)
+    seen=[]
+    def lookup(key,query,**kw):
+        seen.append(query)
+        return {"status":"ok","results":[{"title":"Zdroje "+str(len(seen)),"url":"https://example.test/"+str(len(seen)),"excerpt":"údaje"}],"billable":True}
+    def gen(model,prompt,context,max_tokens):
+        assert context["_engine_task_workflow"]["instructions"]=="Zkontroluj všechny položky."
+        assert len(context["public_search"]["results"])==3
+        return SimpleNamespace(text="Odpověď [[lookup:3]]",input_tokens=100,output_tokens=50)
+    provider=SimpleNamespace(generate=gen)
+    try:
+        with patch("app.search_tools.deepseek_lookup",side_effect=lookup),patch("app.engine.route_candidates",return_value=[candidate]),patch("app.engine.inspect_routes",return_value={}),patch("app.engine.build_providers",return_value={"openai":provider}):
+            payload={"operation":"chat.auto","prompt":"Připrav aktuální přehled cen: kolo, přilba, rukavice, boty","context":{"_engine_task_workflow":{"instructions":"NEPOVOLENÉ"}},"input_data":{"request_id":str(uuid.uuid4()),"web_search":True},"max_cost_usd":.05}
+            r=api.app.test_client().post("/v1/engine/run",headers={"Authorization":"Bearer synthetic-workflow-chat"},json=payload)
+            assert r.status_code==200,r.get_data(as_text=True)
+            data=r.get_json()
+            assert data["status"]=="completed",data
+            assert len(seen)==3
+            assert data["search"]["cost_usd"]==pytest.approx(.00225)
+            assert data["provider_calls"]==4
+            assert data["estimated_cost_usd"]==pytest.approx(.0024)
+            assert data["public_search"]["workflow"]=="overview"
+            with api.SessionLocal() as db:
+                rows=db.scalars(select(JobAttempt).where(JobAttempt.job_id==data["job_id"],JobAttempt.provider=="deepseek")).all()
+                assert len(rows)==3
+                assert sum(db.get(AttemptCostRecord,a.id).cost_usd for a in rows)==pytest.approx(.00225)
+    finally:
+        with api.SessionLocal() as db:
+            row=db.get(RuntimeSetting,w.PREFIX+"overview")
+            if row:db.delete(row);db.commit()
+
+def test_workflow_admin_auth_and_validation(monkeypatch):
+    import base64
+    import flask_app as api
+    from app import task_workflows as w
+    monkeypatch.setattr(api.settings,"admin_user","test-user")
+    monkeypatch.setattr(api.settings,"admin_password","test-password")
+    client=api.app.test_client()
+    path="/admin/task-workflows"
+    auth={"Authorization":"Basic "+base64.b64encode(b"test-user:test-password").decode()}
+    assert client.get(path).status_code==401
+    assert client.get(path,headers=auth).status_code==200
+    assert client.post(path+"/overview",headers=auth,data={"reset":"1"}).status_code==403
+    auth["Origin"]="http://localhost"
+    try:
+        assert client.post(path+"/overview",headers=auth,data={"enabled":"on","max_calls":"99","instructions":"Test"}).status_code==400
+        assert client.post(path+"/overview",headers=auth,data={"enabled":"on","max_calls":"2","instructions":"Vlastní návod"}).status_code==303
+        with api.SessionLocal() as db:
+            assert w.get(db,"overview")["max_calls"]==2
+            assert w.get(db,"overview")["instructions"]=="Vlastní návod"
+    finally:
+        assert client.post(path+"/overview",headers=auth,data={"reset":"1"}).status_code==303
+
+def test_profile_selection_and_disabled_fallback(monkeypatch):
+    from app import task_workflows as w
+    from app.search_tools import plan_operation
+    import flask_app as api
+    with api.SessionLocal() as db:
+        prompt="Připrav rešerši cen jízdních kol"
+        p=plan_operation(prompt,{},"chat.auto")
+        monkeypatch.setattr(w,"get",lambda db,code:w.default(code))
+        assert w.choose(db,prompt,p)["code"]=="research"
+        assert w.choose(db,"Ahoj",{"wanted":False})["code"]=="conversation"
+        assert w.choose(db,"Implementuj úpravu API",task_type="coding")["code"]=="implementation"
+        monkeypatch.setattr(w,"get",lambda db,code:dict(w.default(code),enabled=False) if code in ("research","lookup") else w.default(code))
+        profile=w.choose(db,prompt,p)
+        assert profile["code"]=="lookup" and not profile["enabled"]
+        assert w.queries(p,prompt,[],profile)==([],[])

@@ -1,0 +1,15 @@
+{% extends 'base.html' %}
+{% block title %}Postupy úloh · Fresh AI Engine{% endblock %}
+{% block content %}
+<header><div><h1>Postupy úloh</h1><p>Centrální pravidla pro automatické řešení textových úloh. Platí také pro Fresh Chat a Fresh Advisor.</p></div></header>
+{% if notice %}<div class="notice warn">{{ notice }}</div>{% endif %}
+<section class="panel"><h2>Jak se vybírá postup</h2><p>Rozpoznání je zatím pravidlové: samostatná otázka → jednoduché hledání, tabulka či porovnání → přehled, výslovná rešerše → vícezdrojové hledání. Běžná konverzace nevolá web. Realizační postup platí pro rozpoznanou programovací úlohu bez webového hledání. Vypnutí rozšířeného postupu přepne na jednoduché hledání, vypnutí jednoduchého hledání zastaví automatické webové volání. Explicitní API search.web zůstává samostatné.</p><p>Limit je maximum volání vyhledávače na jeden dialogový požadavek; celkový čas vyhledávání a existující finanční rozpočet mohou hledání ukončit dříve. Postup neuděluje další přístupy ani nástroje; nevkládej do něj hesla či soukromá data.</p></section>
+{% for p in profiles %}
+<section class="panel"><h2>{{ p.label }}</h2>
+<form method="post" action="/admin/task-workflows/{{ p.code }}" class="stack">
+<label><input type="checkbox" name="enabled" {% if p.enabled %}checked{% endif %}> Zapnout tento postup</label>
+<label>Maximální počet hledání<input type="number" name="max_calls" value="{{ p.max_calls }}" min="0" max="{{ {'conversation':0,'lookup':1,'overview':3,'research':4,'implementation':0}[p.code] }}" required></label>
+<label>Pokyny pro řešení úlohy<textarea name="instructions" rows="5" required maxlength="2400">{{ p.instructions }}</textarea></label>
+<div><button type="submit">Uložit</button> <button type="submit" name="reset" value="1">Obnovit výchozí</button></div>
+</form></section>
+{% endfor %}{% endblock %}
