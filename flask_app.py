@@ -878,6 +878,32 @@ def shared_bundle_query():
     return shared_bundle(token)
 
 
+@app.get('/admin/task-workflows')
+@require_admin
+def admin_task_workflows():
+    from app import task_workflows
+    with SessionLocal() as db:
+        return render_template('task_workflows.html', profiles=task_workflows.all_profiles(db))
+
+
+@app.post('/admin/task-workflows/<code>')
+@require_admin
+def admin_update_task_workflow(code):
+    if not admin_post_allowed():return json_error('Nedůvěryhodný původ formuláře.',403)
+    from app import task_workflows
+    with SessionLocal() as db:
+        try:
+            if code not in task_workflows.DEFAULTS:return json_error('Postup neexistuje.',404)
+            value=task_workflows.default(code) if request.form.get("reset")=="1" else {
+                "enabled":request.form.get("enabled")=="on",
+                "max_calls":int(request.form.get("max_calls","0")),
+                "instructions":request.form.get("instructions","")}
+            task_workflows.save(db,code,value)
+        except (ValueError,TypeError) as exc:
+            return render_template('task_workflows.html',profiles=task_workflows.all_profiles(db),notice=str(exc)),400
+    return redirect('/admin/task-workflows',code=303)
+
+
 @app.get('/admin/capabilities')
 @require_admin
 def admin_capabilities():

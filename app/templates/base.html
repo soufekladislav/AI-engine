@@ -22,7 +22,7 @@
   <a href="{{ path }}"{% if request.path == path or (path not in ['/admin','/admin/accounts'] and request.path.startswith(path + '/')) or (path == '/admin/accounts' and request.path.startswith(path + '/') and not request.path.startswith('/admin/accounts/orders') and not request.path.startswith('/admin/accounts/trash')) %} aria-current="page"{% endif %}>{{ label }}</a>
   {%- endmacro %}
   <nav class="account-work-nav" aria-label="Provoz a inteligence">
-    {% for path,label in [('/admin','Přehled'),('/admin/jobs','Procesy'),('/admin/costs','Náklady a provoz'),('/admin/models','Modely a routing'),('/admin/routing-decisions','Rozhodování routeru'),('/admin/routing-analytics','Rozdělení provozu'),('/admin/test','Test úlohy'),('/admin/capabilities','Schopnosti'),('/admin/accounts','Zákaznické účty'),('/admin/chat-usage','Provoz Fresh AI Chat'),('/admin/accounts/orders','Objednávky kreditů')] %}
+    {% for path,label in [('/admin','Přehled'),('/admin/jobs','Procesy'),('/admin/costs','Náklady a provoz'),('/admin/models','Modely a routing'),('/admin/routing-decisions','Rozhodování routeru'),('/admin/routing-analytics','Rozdělení provozu'),('/admin/test','Test úlohy'),('/admin/capabilities','Schopnosti'),('/admin/task-workflows','Postupy úloh'),('/admin/accounts','Zákaznické účty'),('/admin/chat-usage','Provoz Fresh AI Chat'),('/admin/accounts/orders','Objednávky kreditů')] %}
     {{ navlink(path,label) }}
     {% endfor %}
   </nav>

@@ -136,6 +136,7 @@ def create_job(db, req: EngineRequest, job_id=None, claim_sync=False) -> Job:
 def _provider_context(job: Job) -> tuple[dict, dict | None]:
     context = _load_json(job.context_payload, {})
     context.pop("_engine_reasoning_plan", None)  # only the server selects provider parameters
+    context.pop("_engine_task_workflow", None)  # never accept caller-supplied operator instructions
     input_data = _load_json(job.input_data_payload, {})
     contract = _load_json(job.output_contract_payload, None)
     if input_data:
@@ -766,11 +767,19 @@ def execute_job(db, job: Job, force_route_code: str | None = None, *, allow_disa
         job._fresh_result = output
         return job
 
+    from app import task_workflows
+    workflow=None
     search_state=None
     search_observation=None
     search_cost=0.0
     if search_mode:
         plan=search_tools.plan_operation(prompt,context,job.operation)
+        if job.operation=="chat.auto":
+            workflow=task_workflows.choose(db,prompt,plan,task_type=job.task_type,operation=job.operation)
+            queries,topics=task_workflows.queries(plan,prompt,context.get("conversation",[]) if isinstance(context.get("conversation"),list) else [],workflow)
+            plan.update(workflow=task_workflows.metadata(workflow),queries=queries,topics=topics)
+            if workflow["enabled"]:
+                context["_engine_task_workflow"]={"code":workflow["code"],"instructions":workflow["instructions"]}
         search_state=search_tools.record_search(db,job,context,plan)
         # Return the already-authorized public search query only to the same
         # explicit test caller. Never persist its text in the Engine trace.
@@ -828,6 +837,9 @@ def execute_job(db, job: Job, force_route_code: str | None = None, *, allow_disa
             search_observation=search_tools.diagnostic_observation(plan,state,public,context)
         except Exception:
             search_observation={"status":"not_requested","reason":"observation_failed"}
+    if workflow is None and not search_mode and (not contract or contract.get("type")=="text") and job.task_type in ("coding","general","chat"):
+        workflow=task_workflows.choose(db,prompt,task_type=job.task_type,operation=job.operation)
+        if workflow["enabled"]:context["_engine_task_workflow"]={"code":workflow["code"],"instructions":workflow["instructions"]}
     remaining_budget=None if job.max_cost_usd is None else max(0.0,float(job.max_cost_usd)-search_cost)
     try:
         trace = inspect_routes(
@@ -910,6 +922,7 @@ def execute_job(db, job: Job, force_route_code: str | None = None, *, allow_disa
     recovery_trigger: str | None = None
     primary_provider = primary.route.provider
 
+    if workflow is not None:trace["task_workflow"]=task_workflows.metadata(workflow)
     trace["initial_selected_route"] = primary.route.code
     trace["initial_selected_provider"] = primary_provider
     trace["selected_route"] = primary.route.code
