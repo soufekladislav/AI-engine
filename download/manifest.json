@@ -1,9 +1,9 @@
 {
-  "version": "0.8.27",
+  "version": "0.8.28",
   "archive": "fresh-ai-engine.zip",
-  "sha256": "bd843026486e3030d58fa97c663319ea7f88261935e4a0a19f7d0a8f02db53a0",
+  "sha256": "4cc3b4a7c2c8a4e53fda72858c95f337829d5ea1b3d584bda2fcc940bc8b4e20",
   "kind": "source-overlay",
-  "source_commit": "d9e3001a6ee1c3698e5117c85959f231a1e94114",
+  "source_commit": "efa072dfaa8e599a8800c3c2614a646cb752e768",
   "files": [
     "flask_app.py",
     "app/promo_credits.py",
@@ -89,6 +89,8 @@
     "docs-model-management-0825.md",
     "app/analytics.py",
     "app/templates/admin_analytics.html",
-    "docs-analytics.md"
+    "docs-analytics.md",
+    "app/task_workflows.py",
+    "app/templates/task_workflows.html"
   ]
 }
