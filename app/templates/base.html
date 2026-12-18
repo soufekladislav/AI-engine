@@ -29,7 +29,7 @@
   <div class="account-nav-footer">
     <small class="admin-nav-heading">Správa</small>
     <nav aria-label="Správa">
-      {% for path,label in [('/admin/diagnostics','Manifest'),('/admin/database','Databáze'),('/admin/smtp','SMTP a e-mail'),('/admin/developer-api','Developer API'),('/admin/feedback','Zpětná vazba'),('/admin/accounts/trash','Koš účtů')] %}
+      {% for path,label in [('/admin/analytics','Analytika'),('/admin/diagnostics','Manifest'),('/admin/database','Databáze'),('/admin/smtp','SMTP a e-mail'),('/admin/developer-api','Developer API'),('/admin/feedback','Zpětná vazba'),('/admin/accounts/trash','Koš účtů')] %}
       {{ navlink(path,label) }}
       {% endfor %}
     </nav>
@@ -63,3 +63,4 @@
 {% block scripts %}{% endblock %}
 </body>
 </html>
+

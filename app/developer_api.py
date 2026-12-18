@@ -20,6 +20,7 @@ def build_openapi():
       "servers": [{"url": "https://aiengine.freshcrackers.cz"}],
       "components": {"securitySchemes": {"bearerAuth": {"type":"http", "scheme":"bearer"}}, "schemas": schemas},
       "paths": {
+        "/v1/analytics/config": {"get": {"security": bearer, "summary": "Read GA4 configuration for the authenticated Fresh app", "parameters": [{"name": "X-Fresh-App", "in": "header", "required": True, "schema": {"type": "string"}}], "responses": {"200": {"description": "App code, enabled, measurement_id (null when disabled), consent_required, schema_version"}, "401": {"description": "Unauthorized"}, "403": {"description": "App mismatch"}, "404": {"description": "Unknown app"}}}},
         "/v1/health": {"get": {"summary":"Service health (public)", "responses":{"200":{"description":"Health payload"}}}},
         "/v1/engine/run": {"post": {"security":bearer,"summary":"Synchronous AI execution (including opt-in search.web / chat.auto)", "requestBody":_body(), "responses":_responses()}},
         "/v1/engine/jobs": {"post": {"security":bearer,"summary":"Queue asynchronous text job", "requestBody":_body(), "responses":{"201":{"description":"Returns job_id and queued status"}, "401":{"description":"Missing or invalid API key"},"402":{"description":"Insufficient credits"},"422":{"description":"Validation error"}}}},
@@ -45,3 +46,4 @@ def public_capability_catalog(db):
         return [(c.code, c.label, bool(c.enabled)) for c in definitions(db)]
     except Exception:
         return []
+
