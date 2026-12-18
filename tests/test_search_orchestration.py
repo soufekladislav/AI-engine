@@ -126,6 +126,13 @@ def test_combined_job_uses_existing_model_path(monkeypatch):
         assert data["provider_calls"]==2
         assert data["estimated_cost_usd"]==pytest.approx(.0009)
         ds.assert_called_once()
+        ds.reset_mock()
+        question="Jaké jsou platy veřejných cinitelu a politiků v ČR?"
+        reply=api.app.test_client().post("/v1/engine/run",headers={"Authorization":"Bearer synthetic-dedicated-chat"},json={"operation":"chat.auto","prompt":"Dohledej mi to prosím.","context":{"conversation":[{"role":"user","content":question},{"role":"assistant","content":"Nemám ověřené údaje."}]},"input_data":{"request_id":str(uuid.uuid4()),"web_search":True},"max_cost_usd":.05})
+        assert reply.status_code==200,reply.get_data(as_text=True)
+        assert reply.get_json()["public_search"]["results"][0]["url"]==row["url"]
+        ds.assert_called_once()
+        assert question in str(ds.call_args)
         with api.SessionLocal() as db:
             attempts=db.scalars(select(JobAttempt).where(JobAttempt.job_id==data["job_id"])).all()
             assert len(attempts)==2
@@ -463,3 +470,21 @@ def test_canonical_manifest_has_all_categories_and_simple_controls(monkeypatch):
         assert disabled.status_code==200 and 'id="mcp-url"' not in disabled.get_data(as_text=True)
         revoked=client.post("/admin/diagnostics/revoke",headers=auth)
         assert revoked.status_code==200 and 'id="manifest-url"' not in revoked.get_data(as_text=True)
+
+
+def test_public_facts_and_referenced_lookup_regression():
+    question="Jaké jsou platy veřejných cinitelu a politiků v ČR?"
+    first=s.plan_operation(question,{},"chat.auto")
+    assert first['wanted'] and first['query']==question
+    history=[{'role':'user','content':question},{'role':'assistant','content':'Nemám ověřené údaje; assistant-only detail'}]
+    follow=s.plan_operation("Dohledej mi to prosím.",{'conversation':history},"chat.auto")
+    assert follow['wanted'] and follow['query']==question
+    assert follow['intent_signals']['continued'] and follow['intent_signals']['explicit']
+    assert 'assistant-only detail' not in follow['query']
+    assert not s.plan_operation('Dohledej mi to prosím.',{},'chat.auto')['query']
+    assert not s.plan_operation('Dohledej mi to prosím.',{'conversation':history+[{'role':'user','content':'Napiš mi básničku.'}]},'chat.auto')['query']
+    assert not s.plan_operation('Dohledej mi to prosím.',{'conversation':history+[{'role':'user','content':'Jaké jsou platy našich zaměstnanců v interní tabulce?'}]},'chat.auto')['query']
+    assert not s.plan_operation('Dohledej mi to prosím.',{'conversation':history,'channel':'fresh-chat-embedded'},'chat.auto')['wanted']
+    assert not s.plan_operation('Dohledej mi to prosím.',{'conversation':history,'attachments':[{}]},'chat.auto')['wanted']
+    assert not s.plan_operation('Jak funguje marketingová strategie?',{},'chat.auto')['wanted']
+    assert not s.plan_operation('Jaké jsou platy politiků bez internetu?',{},'chat.auto')['wanted']
