@@ -66,7 +66,7 @@ LIFECYCLE = {
 MODEL_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,119}\Z")
 MAX_IDS = 250
 QUEUE_KEY = "model_catalog:verify_queue"
-LIMIT_BULK = 4
+LIMIT_BULK = 20  # bounded explicit test batch, NOT a limit on active routes
 
 
 def now():
@@ -339,8 +339,8 @@ def metrics(db):
     return result
 
 
-def queue_verifications(db, selections, providers):
-    from app.model_admin import route_revision
+def queue_verifications(db, selections, providers, *, activate_on_success=False):
+    from app.model_admin import route_revision, test_in_progress
     if not 1 <= len(selections) <= LIMIT_BULK:
         raise ValueError(f"Vyber 1 až {LIMIT_BULK} neaktivní modely.")
     if len(set(selections)) != len(selections):
@@ -353,12 +353,12 @@ def queue_verifications(db, selections, providers):
     for model_id in selections:
         route = db.get(ModelRoute, model_id, populate_existing=True)
         adapter = providers.get(route.provider) if route else None
-        if (not route or route.enabled or route.provider == "mock" or
-                route.verification_state == "testing" or not adapter or not adapter.available() or
+        if (not route or route.enabled or route.archived_at is not None or route.provider == "mock" or
+                test_in_progress(route) or not adapter or not adapter.available() or
                 retired_for_provider(route.provider, route.model_name, adapter, db=db) or
                 not (route.input_usd_per_million > 0 or route.output_usd_per_million > 0)):
             raise ValueError("Vybraný model nelze ověřit. Zkontroluj dostupnost, cenu a stav.")
-        pending.append(dict(id=route.id, name=route.model_name, revision=route_revision(route)))
+        pending.append(dict(id=route.id, name=route.model_name, revision=route_revision(route), activate=bool(activate_on_success)))
     save(row, dict(pending=pending, results=[], created=now().isoformat()))
     db.commit()
 
@@ -398,7 +398,10 @@ def run_one_verification(db, providers=None):
     save(row, state)
     db.commit()
     try:
-        status, message, job_id = verify_route(db, item["id"], item["revision"], providers)
+        if item.get("activate"):
+            status, message, job_id = verify_route(db, item["id"], item["revision"], providers, activate_on_success=True)
+        else:
+            status, message, job_id = verify_route(db, item["id"], item["revision"], providers)
     except Exception:
         status, message, job_id = 500, "Ověření přerušeno; bez automatického opakování.", None
     db.rollback()
@@ -468,3 +471,86 @@ def cancel_pending(db):
     save(row, state)
     db.commit()
     return count
+
+
+def stage_reference(db, provider, model, expected_price, providers):
+    """Stage an exact reviewed preset, no network/activation, preserve existing route."""
+    from app.model_admin import create_route
+    preset = reference_catalog().get((provider, model))
+    if not preset or expected_price != f"{preset['input_price']:g}/{preset['output_price']:g}":
+        raise ValueError("Referenční cena se změnila nebo chybí; obnov seznam.")
+    adapter = providers.get(provider)
+    if not adapter or not adapter.available():
+        raise ValueError("Nejdříve nastav API klíč poskytovatele.")
+    if retired_for_provider(provider, model, adapter, db=db):
+        raise ValueError("Model je v oficiálním API ukončen.")
+    route = db.scalar(select(ModelRoute).where(ModelRoute.provider == provider, ModelRoute.model_name == model))
+    if route:
+        # Never silently change existing prices or resurrect archived routes.
+        if route.archived_at is not None:
+            raise ValueError("Model je archivovaný. Nejdříve jej obnov.")
+        if route.enabled or (route.input_usd_per_million, route.output_usd_per_million) != (
+                preset["input_price"], preset["output_price"]):
+            raise ValueError("Model už existuje s vlastním nastavením. Použij jeho řádek.")
+        return route
+    return create_route(db, preset, price_source="catalog_reference_" + preset["reviewed"])
+
+
+def maintain_registry(db, providers=None):
+    """Free maintenance: archive confirmed official retirements, stage listed reviewed
+    models for configured official endpoints. Never re-enable, replace prices or call
+    generation. Existing/manual archived routes retain their identity and history.
+    """
+    from sqlalchemy.exc import IntegrityError
+    from app.model_admin import create_route
+    if providers is None:
+        from app.providers import build_providers
+        providers = build_providers()
+    overrides = {p: read(db.get(RuntimeSetting, f"model_catalog:life:{p}")) for p in PROVIDERS}
+    rows = db.scalars(select(ModelRoute)).all()
+    pairs = {(r.provider, r.model_name) for r in rows}
+    archived = 0
+    staged = 0
+    stamp = now()
+    for r in rows:
+        if r.archived_at is None and retired_for_provider(r.provider, r.model_name, providers.get(r.provider),
+                manual_entries=overrides.get(r.provider, {})):
+            # Compare-and-set: do not overwrite concurrent operator edits.
+            result = db.execute(update(ModelRoute).where(ModelRoute.id == r.id,
+                    ModelRoute.archived_at.is_(None), ModelRoute.updated_at == r.updated_at)
+                .values(enabled=False, archived_at=stamp, verification_state="pending", verified_at=None,
+                        updated_at=stamp))
+            archived += result.rowcount or 0
+    reference = reference_catalog()
+    for p in PROVIDERS:
+        adapter = providers.get(p)
+        if (not adapter or not adapter.available() or
+                getattr(adapter, "base_url", "").rstrip("/") != OFFICIAL_BASE[p]):
+            continue
+        state = read(db.get(RuntimeSetting, f"model_catalog:list:{p}"))
+        if state.get("status") not in ("ok", "partial"):
+            continue
+        try:
+            seen = datetime.fromisoformat(state["success"])
+            if seen.tzinfo is None:
+                seen = seen.replace(tzinfo=timezone.utc)
+            if stamp - seen > timedelta(days=2):
+                continue
+        except (ValueError, KeyError, TypeError):
+            continue
+        for model in state.get("ids", []):
+            pair = (p, model)
+            preset = reference.get(pair)
+            if not preset or pair in pairs or retired_for_provider(p, model, adapter,
+                    manual_entries=overrides[p]):
+                continue
+            try:
+                with db.begin_nested():
+                    create_route(db, preset, price_source="catalog_reference_" + preset["reviewed"])
+                pairs.add(pair)
+                staged += 1
+            except (IntegrityError, ValueError):
+                # A concurrent admin/worker import won; do not overwrite it.
+                continue
+    db.commit()
+    return dict(archived=archived, staged=staged)

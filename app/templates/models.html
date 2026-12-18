@@ -15,123 +15,94 @@
 {% endfor %}
 </select>
 {% endmacro %}
+
+{% macro row_action(m, action, label, style="secondary-button") %}
+<form method="post" action="{{ url_for('admin_model_action',model_id=m.id) }}" class="model-inline-form">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ revision[m.id] }}">
+  <input type="hidden" name="action" value="{{ action }}"><button type="submit" class="{{ style }}">{{ label }}</button>
+</form>
+{% endmacro %}
+
 {% block content %}
-<header><div><h1>Modely a routing</h1><p>Správa dostupných modelů, inteligence a nákladů. Engine vybírá automaticky podle úlohy, kontextu a rozpočtu.</p></div><a class="button-link secondary-button" href="/admin/test">Test úlohy</a></header>
+<header><div><h1>Modely a routing</h1><p>Vyber modely, které může Engine používat. Router mezi aktivními vybírá podle úlohy, ceny a výkonu.</p></div><a class="button-link secondary-button" href="/admin/test">Test úlohy</a></header>
 {% for category,message in get_flashed_messages(with_categories=true) %}
   {% if category == 'model_test' %}<p class="notice"><a href="{{ url_for('admin_job_detail',job_id=message.replace('Detail testu: ','')) }}">Zobrazit detail ověření a náklad</a></p>
   {% else %}<p class="notice {% if category=='error' %}warn{% endif %}" role="status">{{ message }}</p>{% endif %}
 {% endfor %}
 {% if error %}<p class="notice warn" role="alert">{{ error }}</p>{% endif %}
-<section class="panel">
-  <details class="model-add" {% if adding %}open{% endif %}>
-    <summary>Přidat model</summary>
-    <form method="post" action="{{ url_for('admin_create_model') }}" id="model-create">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <div class="model-form-grid">
-        <label class="model-span">Předvolba (nepovinné)
-          <select id="model-preset"><option value="">Vlastní model</option>{% for preset in presets %}<option value="{{ loop.index0 }}">{{ preset.label }}</option>{% endfor %}</select>
-          <small>Orientační základní ceníky k 17. 12. 2026. Ověř aktuální ceny svého účtu.</small>
-        </label>
-        <label>Poskytovatel
-          <select name="provider" required id="new-provider">{% for provider,name in [('openai','OpenAI'),('anthropic','Anthropic'),('deepseek','DeepSeek'),('gemini','Google Gemini')] %}<option value="{{ provider }}" {% if adding and submitted.get('provider')==provider %}selected{% endif %}>{{ name }}</option>{% endfor %}</select>
-        </label>
-        <label>Model ID <input name="model_name" required maxlength="120" placeholder="např. gpt-6-luna" value="{{ submitted.get('model_name','') if adding else '' }}"></label>
-        <label>Cena vstupu ($ / 1 mil. tokenů)<input name="input_price" type="number" step="any" min="0" max="10000" required value="{{ submitted.get('input_price','') if adding else '' }}"></label>
-        <label>Cena výstupu ($ / 1 mil. tokenů)<input name="output_price" type="number" step="any" min="0" max="10000" required value="{{ submitted.get('output_price','') if adding else '' }}"></label>
-        <label>Úroveň kvality {{ quality_select(submitted.get('quality',3) if adding else 3) }}</label>
-        <label>Uvažování {{ profile_select('',submitted.get('reasoning_profile','auto') if adding else 'auto',true) }}</label>
-        <label class="model-span">Schopnosti <input name="capabilities" maxlength="250" required value="{{ submitted.get('capabilities','text,general,chat') if adding else 'text,general,chat' }}"><small>Např. text,general,chat,analysis,marketing,seo,coding</small></label>
-      </div>
-      <button class="primary-action" type="submit">Přidat neaktivní model</button>
-      <p class="model-note">Nový model nezíská žádný zákaznický provoz, dokud jej neověříš a neaktivuješ.</p>
-    </form>
-  </details>
-</section>
-<section class="panel">
-  <div class="panelhead"><div><h2>Katalog poskytovatelů</h2><p>Kontrola každý den prostřednictvím cronu. Seznam API značí viditelnost, nikoliv ověřenou funkčnost. Změny dokumentace se označí ke kontrole.</p></div>
-    <form method="post" action="{{ url_for('admin_refresh_model_catalog') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary-button">Obnovit katalog</button></form>
+<section class="panel model-hub">
+  <div class="panelhead"><div><h2>Modely</h2><p>Počet aktivních modelů není omezen. Ověření dostupnosti je jednorázový placený test (odhad max. {{ test_budget }} USD/model).</p></div>
+  <form method="post" action="{{ url_for('admin_refresh_model_catalog') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary-button">Obnovit katalog</button></form></div>
+  <div class="model-summary" aria-label="Stavy modelů">
+    <button class="model-filter-chip selected" data-filter="main" type="button" aria-pressed="true">Přehled</button>
+    <button class="model-filter-chip" data-filter="active" type="button">Aktivní <strong>{{ counts.active }}</strong></button>
+    <button class="model-filter-chip" data-filter="ready" type="button">K aktivaci <strong>{{ counts.inactive + counts.new }}</strong></button>
+    {% if counts.pending %}<button class="model-filter-chip" data-filter="pending" type="button">Ověřuje se <strong>{{ counts.pending }}</strong></button>{% endif %}
+    {% if counts.unavailable %}<button class="model-filter-chip" data-filter="unavailable" type="button">Nedostupné <strong>{{ counts.unavailable }}</strong></button>{% endif %}
+    <button class="model-filter-chip" data-filter="archive" type="button">Archiv a ukončené <strong>{{ counts.archive }}</strong></button>
+    <button class="model-filter-chip" data-filter="other" type="button">Další z API <strong>{{ counts.other }}</strong></button>
+    <button class="model-filter-chip" data-filter="test" type="button">Lokální test <strong>{{ counts.test }}</strong></button>
   </div>
-  <div class="catalog-scroll">
-  <table class="catalog-table"><thead><tr><th>Poskytovatel</th><th>API seznam</th><th>Ceník</th><th>Životní cyklus</th></tr></thead><tbody>
-  {% set status_names = {'ok':'Načteno','partial':'Částečný seznam','error':'Chyba kontroly','no_key':'Chybí klíč','checking':'Probíhá kontrola'} %}
-  {% for p, state in catalog.states.items() %}
-  <tr><th>{{ p }}</th><td>{{ status_names.get(state.get('status'),'Čeká na první kontrolu') }}
-    {% if state.get('requested') %}<small>Zařazeno k obnovení</small>{% endif %}
-    {% if state.get('success') %}<small>{{ state.ids|length }} ID · {{ state.success[:16]|replace('T',' ') }} UTC (poslední úspěch)</small>{% endif %}</td>
-    {% for kind, urls in [('price',price_urls),('eol',eol_urls)] %}
-      {% set doc = catalog.documents[p][kind] %}
-      <td><a href="{{ urls[p] }}" target="_blank" rel="noopener">Oficiální zdroj</a>
-      <small>{{ status_names.get(doc.get('status'),'Čeká na kontrolu') }}{% if doc.get('success') %} · {{ doc.success[:10] }}{% endif %}</small>
-      {% if doc.get('review') %}<span class="status failed">Dokument se změnil</span>
-      <form method="post" action="{{ url_for('admin_acknowledge_model_catalog') }}">
-        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="provider" value="{{ p }}"><input type="hidden" name="kind" value="{{ kind }}"><input type="hidden" name="digest" value="{{ doc.digest }}">
-        <button type="submit" class="secondary-button" title="Potvrzení přečtení dokumentu, nikoli změna ceny">Potvrdit kontrolu</button>
-      </form>{% endif %}</td>
-    {% endfor %}
-  </tr>{% endfor %}
-  </tbody></table></div>
-  <p class="model-note">Referenční ceny ověřeny {{ reviewed }} (USD / 1 mil. tokenů, standardní text). API seznam cenu ani datum ukončení obvykle neobsahuje; změna zdroje není automatická změna účtování.</p>
-  <details {% if not models %}open{% endif %}><summary>Nové a doporučené modely ({{ catalog.candidates|length }})</summary>
-    <form method="post" action="{{ url_for('admin_import_model_catalog') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary-button">Přidat doporučené jako neaktivní</button></form>
-    <div class="catalog-scroll"><table class="catalog-table"><thead><tr><th>Model</th><th>API seznam</th><th>Referenční vstup / výstup</th><th></th></tr></thead><tbody>
-    {% for c in catalog.candidates %}
-      <tr><td><strong>{{ c.model_name }}</strong><small>{{ c.provider }}</small>{% if c.lifecycle %}<small>{{ c.lifecycle.status }} · {{ c.lifecycle.replacement }}</small>{% endif %}</td>
-      <td>{{ 'Nalezen' if c.listed else 'Neověřeno seznamem' }}</td>
-      <td>{% if c.preset %}<strong>${{ '%g'|format(c.preset.input_price) }} / ${{ '%g'|format(c.preset.output_price) }}</strong><small>{{ c.preset.note }}</small>{% else %}Neznámá – nastavit ručně{% endif %}</td>
-      <td><button class="secondary-button catalog-add" type="button" data-provider="{{ c.provider }}" data-model="{{ c.model_name }}">Přidat</button></td></tr>
-    {% else %}<tr><td colspan="4">Všechny doporučené modely jsou v registru.</td></tr>{% endfor %}
-    </tbody></table></div>
-  </details>
-</section>
-<section class="panel">
-  <div class="panelhead"><div><h2>Registrované modely ({{ models|length }})</h2><p>30 dní skutečného provozu bez testovacích volání. Úspěšnost ≠ kvalita; přijetí odpovědi vychází pouze ze zpětné vazby. Náklady jsou průměrem evidovaných známých nákladů na pokus.</p></div></div>
-  <form id="bulk-verify" method="post" action="{{ url_for('admin_bulk_verify_models') }}">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    <div class="catalog-actions"><label class="check"><input type="checkbox" name="confirm" required> Souhlasím s placeným ověřením (max. {{ bulk_limit }} modely, odhadový limit ${{ test_budget }} / model).</label><button class="secondary-button" type="submit">Ověřit vybrané</button></div>
-  </form>
-  {% if catalog.queue.get('pending') or catalog.queue.get('running') %}<p class="notice">Čeká {{ catalog.queue.get('pending',[])|length }} testů{% if catalog.queue.get('running') %}, probíhá {{ catalog.queue.running.name }}{% endif %}. Zpracuje cron.</p>
-  <form method="post" action="{{ url_for('admin_cancel_bulk_verification') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary-button">Zrušit čekající testy</button></form>{% endif %}
+  <div class="model-filters"><label>Poskytovatel <select id="models-provider"><option value="">Všichni</option>{% for p,n in [('openai','OpenAI'),('anthropic','Anthropic'),('deepseek','DeepSeek'),('gemini','Google Gemini'),('mock','Lokální test')] %}<option value="{{ p }}">{{ n }}</option>{% endfor %}</select></label>
+    <label>Hledat <input id="models-search" type="search" placeholder="Název modelu" autocomplete="off"></label>
+  </div>
+  {% if catalog.queue.get('pending') or catalog.queue.get('running') %}
+  <div class="notice"><strong>Čeká {{ catalog.queue.get('pending',[])|length }} testů</strong>{% if catalog.queue.get('running') %} · právě {{ catalog.queue.running.name }}{% endif %}
+  <form method="post" action="{{ url_for('admin_cancel_bulk_verification') }}" class="model-inline-form"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary-button">Zrušit čekající</button></form><small>Testy se zpracují postupně cronem. Obnov stránku pro aktuální stav.</small></div>{% endif %}
   {% if catalog.queue.get('results') %}<details><summary>Výsledky posledního hromadného ověření</summary><ul>{% for result in catalog.queue.results %}<li>{{ result.name }} – {{ result.message }}{% if result.job_id %} <a href="{{ url_for('admin_job_detail',job_id=result.job_id) }}">Detail a náklad</a>{% endif %}</li>{% endfor %}</ul></details>{% endif %}
-  <div class="catalog-scroll"><table class="catalog-table registry-table">
-   <thead><tr><th>Test</th><th>Model / stav</th><th>Aktivní cena<br>vstup / výstup</th><th>Kvalita<br>nastavená</th><th>Úspěch / odezva</th><th>Přijetí odpovědi</th><th>Prům. náklad</th><th>Správa</th></tr></thead>
+  <form id="bulk-verify" method="post" action="{{ url_for('admin_bulk_verify_models') }}" class="model-bulk">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="activate" value="on">
+    <div class="model-bulk-info"><strong id="bulk-selection">Vyber modely k ověření</strong><small>Jedna dávka max. {{ bulk_limit }} testů, bez omezení počtu aktivních modelů.</small></div>
+    <label class="check"><input type="checkbox" name="confirm" required> Souhlasím s uvedeným odhadem nákladů.</label>
+    <button class="primary-action" type="submit" id="bulk-submit" disabled>Ověřit a aktivovat vybrané</button>
+  </form>
+  <div class="catalog-scroll"><table class="catalog-table model-hub-table">
+   <thead><tr><th><input type="checkbox" id="select-visible" aria-label="Vybrat viditelné modely k ověření"></th><th>Model</th><th>Stav</th><th>Cena USD / 1 mil.<br>vstup / výstup</th><th>Provoz za 30 dní</th><th>Akce</th></tr></thead>
    <tbody>{% for m in models %}
     {% set data = submitted if edit_id == m.id else {} %}
-    {% set blocked = provider_guards.get(m.provider, {}).get('state') == 'open' or route_guards[m.id].state == 'open' %}
+    {% set state = statuses[m.id] %}
     {% set available = availability.get(m.provider) %}
     {% set tariff = tariffs.get(m.id) %}
     {% set known = catalog.reference.get((m.provider,m.model_name)) %}
     {% set life = catalog.lifecycle.get(m.id) %}
     {% set stats = metrics.get(m.code,{}) %}
     {% set priced = m.input_usd_per_million > 0 or m.output_usd_per_million > 0 %}
-    {% set can_verify = m.provider != 'mock' and not m.enabled and not retired[m.id] and available and priced and m.verification_state != 'testing' %}
+    {% set can_verify = m.provider != 'mock' and not m.enabled and state=='inactive' and available and priced and m.verification_state!='passed' %}
     {% set mismatch = known and (known.input_price != m.input_usd_per_million or known.output_price != m.output_usd_per_million) %}
-    <tr id="model-{{ m.id }}">
-      <td>{% if can_verify %}<input type="checkbox" form="bulk-verify" name="model_id" value="{{ m.id }}" aria-label="Ověřit {{ m.model_name }}">{% else %}—{% endif %}</td>
-      <td><strong>{{ m.model_name }}</strong><small>{{ m.provider }}{% if m.provider!='mock' %} · {{ 'Klíč nastaven' if available else 'Chybí klíč' }}{% endif %}</small>
-        {% if m.provider=='mock' %}<span class="status">Pouze ruční test</span>
-        {% elif retired[m.id] %}<span class="status failed">Ukončeno v API</span>
-        {% elif not m.enabled %}<span class="status">Neaktivní</span>
-        {% elif blocked or not available or not priced or m.verification_state in ('pending','failed','testing') %}<span class="status failed">Nedostupný</span>
-        {% else %}<span class="status completed">Aktivní</span>{% endif %}
-        {% if m.provider!='mock' %}<small>{{ {'passed':'Ověřen','testing':'Probíhá ověření','failed':'Ověření selhalo','pending':'Čeká na ověření'}.get(m.verification_state,'Původní konfigurace') }}{% if m.verified_at %} · {{ m.verified_at|prague_time('%d.%m.%Y') }}{% endif %}</small>{% endif %}
-        {% if life %}<small>{% if life.status=='shutdown' %}Ukončení{% elif life.status=='retiring' %}Plánované ukončení{% elif life.kind=='alias' %}Přesměrovaný alias{% else %}Doporučený přechod (datum API nepotvrzeno){% endif %} {{ life.date }} · {{ life.replacement or "Náhradu vyber ručně" }}{% if life.manual %} · Ručně potvrzeno{% endif %} · <a href="{{ life.source }}" target="_blank" rel="noopener">zdroj</a></small>{% endif %}
-        {% set listing=catalog.states.get(m.provider,{}) %}{% if listing.get('success') %}<small>{{ 'V posledním seznamu' if m.model_name in listing.get('ids',[]) else 'V posledním seznamu nenalezen (není důkaz ukončení)' }}</small>{% endif %}
-      </td>
-      <td>{% if priced or m.provider=='mock' %}<strong>${{ '%g'|format(m.input_usd_per_million) }} / ${{ '%g'|format(m.output_usd_per_million) }}</strong>{% else %}Neznámá{% endif %}
-      <small>{% if tariff %}Ceník #{{ tariff.id }}{% else %}Bez verze{% endif %}</small>
-      {% if mismatch %}<small>Referenční: ${{ '%g'|format(known.input_price) }} / ${{ '%g'|format(known.output_price) }} · {{ known.reviewed }}</small>{% endif %}
-      </td>
-      <td>{{ m.quality }}/5</td>
-      <td>{% if stats.get('samples') %}{{ (100*stats.success/stats.samples)|round(1) }} % <small>{{ stats.samples }} pokusů{% if stats.latency is not none %} · {{ (stats.latency/1000)|round(2) }} s{% endif %}</small>{% else %}—{% endif %}</td>
-      <td>{% if stats.get('feedback') %}{{ (100*stats.accepted/stats.feedback)|round(1) }} %<small>{{ stats.feedback }} hodnocení</small>{% else %}—{% endif %}</td>
-      <td>{% if stats.get('cost') is not none %}${{ '%.6f'|format(stats.cost) }}<small>{{ stats.cost_samples }} nákladů</small>{% else %}—{% endif %}</td>
-      <td><button type="button" class="secondary-button registry-expand" aria-expanded="{{ 'true' if edit_id==m.id else 'false' }}" aria-controls="editor-{{ m.id }}">Upravit</button></td>
+    <tr id="model-{{ m.id }}" class="model-main-row" data-status="{{ state }}" data-provider="{{ m.provider }}" data-name="{{ m.model_name }}" {% if state in ('archive','test') and edit_id!=m.id %}hidden{% endif %}>
+      <td>{% if can_verify %}<input type="checkbox" form="bulk-verify" name="model_id" value="{{ m.id }}" aria-label="Vybrat {{ m.model_name }}">{% else %}—{% endif %}</td>
+      <td><strong>{{ m.model_name }}</strong><small>{{ m.provider }}{% if m.provider!='mock' and not available %} · Chybí klíč{% endif %}</small>
+        {% if life %}<small>{% if life.status=='shutdown' %}Ukončeno {{ life.date }}{% elif life.status=='retiring' %}Ukončení {{ life.date }}{% elif life.kind=='alias' %}Přesměrovaný alias{% else %}Doporučený přechod{% endif %}{% if life.replacement %} → {{ life.replacement }}{% endif %}</small>{% endif %}</td>
+      <td>{% if state=='active' %}<span class="status completed">Aktivní</span>
+      {% elif state=='archive' %}<span class="status failed">{{ 'Ukončený' if retired[m.id] else 'Archivovaný' }}</span>
+      {% elif state=='pending' %}<span class="status">Ověřuje se / čeká</span>
+      {% elif state=='unavailable' %}<span class="status failed">Nedostupný</span>
+      {% elif state=='test' %}<span class="status">Pouze ruční test</span>
+      {% elif m.verification_state=='passed' %}<span class="status">Ověřen · neaktivní</span>
+      {% elif m.verification_state=='failed' %}<span class="status failed">Ověření selhalo</span>
+      {% elif m.verification_state=='testing' %}<span class="status failed">Přerušené ověření</span>
+      {% else %}<span class="status">K ověření</span>{% endif %}</td>
+      <td>{% if priced or m.provider=='mock' %}<strong>{{ '%g'|format(m.input_usd_per_million) }} / {{ '%g'|format(m.output_usd_per_million) }}</strong>{% else %}Neznámá{% endif %}
+      {% if mismatch %}<small>Nová reference {{ '%g'|format(known.input_price) }} / {{ '%g'|format(known.output_price) }}</small>{% endif %}</td>
+      <td>{% if stats.get('samples') %}{{ stats.samples }} pokusů · {{ (100*stats.success/stats.samples)|round(1) }} %<small>{% if stats.latency is not none %}{{ (stats.latency/1000)|round(2) }} s{% endif %}{% if stats.get('cost') is not none %} · {{ '%.6f'|format(stats.cost) }} USD/pokus{% endif %}</small>{% else %}Bez historie{% endif %}</td>
+      <td><div class="model-row-actions">
+        {% if state in ('active','unavailable') %}{{ row_action(m,'disable','Deaktivovat') }}
+        {% elif state=='archive' %}{% if not m.archived_at %}{{ row_action(m,'archive','Archivovat') }}{% elif not retired[m.id] %}{{ row_action(m,'restore','Obnovit') }}{% endif %}
+        {% elif state=='inactive' and m.verification_state=='passed' and available and priced %}{{ row_action(m,'enable','Aktivovat','primary-action') }}
+        {% elif can_verify %}<form method="post" action="{{ url_for('admin_verify_model',model_id=m.id) }}" class="model-inline-form model-paid">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ revision[m.id] }}"><input type="hidden" name="activate" value="on"><input type="hidden" name="confirm" value="on">
+          <button type="submit" class="primary-action" title="Placený test s odhadovým limitem {{ test_budget }} USD">Ověřit a aktivovat</button></form>
+        {% elif state=='inactive' and not available %}<small>Nastav API klíč</small>
+        {% elif state=='inactive' and not priced %}<small>Nastav cenu</small>{% endif %}
+        <button type="button" class="secondary-button registry-expand" aria-expanded="{{ 'true' if edit_id==m.id else 'false' }}" aria-controls="editor-{{ m.id }}">Detail</button>
+      </div></td>
     </tr>
-    <tr class="registry-editor-row" id="editor-{{ m.id }}" {% if edit_id!=m.id %}hidden{% endif %}><td colspan="8">
-      {% if can_verify %}<form method="post" action="{{ url_for('admin_verify_model',model_id=m.id) }}">
-        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ revision[m.id] }}">
-        <button type="submit" class="secondary-button">Ověřit model (odhad max. ${{ test_budget }})</button></form>{% endif %}
-      {% if mismatch %}<form method="post" action="{{ url_for('admin_apply_reference_price',model_id=m.id) }}">
+    <tr class="registry-editor-row" id="editor-{{ m.id }}" {% if edit_id!=m.id %}hidden{% endif %}><td colspan="6">
+      <div class="model-detail-top"><span>Kvalita {{ m.quality }}/5 · {{ profiles.get(effective_profiles[m.id],effective_profiles[m.id]) }}{% if tariff %} · Ceník #{{ tariff.id }}{% endif %}</span>
+      {% if stats.get('feedback') %}<small>Přijetí odpovědi: {{ (100*stats.accepted/stats.feedback)|round(1) }} % ({{ stats.feedback }} hodnocení)</small>{% endif %}
+      {% if stats.get('cost_samples') %}<small>Náklad z {{ stats.cost_samples }} známých pokusů.</small>{% endif %}
+      {% if m.provider!='mock' and not m.archived_at %}{{ row_action(m,'archive','Archivovat model') }}{% endif %}</div>
+            {% if mismatch %}<form method="post" action="{{ url_for('admin_apply_reference_price',model_id=m.id) }}">
         <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ revision[m.id] }}"><input type="hidden" name="price" value="{{ '%g'|format(known.input_price) }}/{{ '%g'|format(known.output_price) }}">
         <p>{{ known.note }} <a href="{{ known.source }}" target="_blank" rel="noopener">Ověřit u poskytovatele</a></p><button class="secondary-button" type="submit">Schválit referenční cenu</button></form>{% endif %}
       {% if m.provider in catalog.states %}
@@ -161,7 +132,7 @@
             <label>Cena výstupu ($ / 1 mil. tokenů) <input name="output_price" type="number" min="0" max="10000" step="any" required value="{{ data.get('output_price',m.output_usd_per_million) }}"></label>
             <label>Úroveň kvality {{ quality_select(data.get('quality',m.quality)) }}</label>
             <label>Uvažování {{ profile_select(m.provider,data.get('reasoning_profile',m.reasoning_profile or 'auto')) }}</label>
-            <label class="check model-span"><input type="checkbox" name="enabled" {% if (data.get('enabled')=='on' if edit_id==m.id else m.enabled) %}checked{% endif %} {% if retired[m.id] or (not m.enabled and m.provider!='mock' and m.verification_state!='passed') %}disabled{% endif %}> Aktivní ve výběru modelů</label>
+            {% if m.enabled and not retired[m.id] and not m.archived_at %}<input type="hidden" name="enabled" value="on">{% endif %}
           </div>
           {% if m.enabled and m.provider!='mock' %}<small>Pro změnu protokolu uvažování model nejprve deaktivuj a znovu ověř.</small>{% endif %}
           {% if not m.enabled and m.provider!='mock' and m.verification_state!='passed' %}<small>Aktivace se odemkne po úspěšném ověření.</small>{% endif %}
@@ -180,9 +151,79 @@
         </form>
       </details>
 
+
     </td></tr>
-   {% else %}<tr><td colspan="8">Žádné modely.</td></tr>{% endfor %}</tbody>
-  </table></div>
+   {% endfor %}
+   {% for c in catalog.candidates %}
+     {% set known = c.preset %}
+     {% set archived = c.retired %}
+     {% set state = 'archive' if archived else ('new' if known else 'other') %}
+     {% set can_activate = known and availability.get(c.provider) and not archived %}
+     {% set price = ('%g'|format(known.input_price)) ~ '/' ~ ('%g'|format(known.output_price)) if known else '' %}
+     <tr class="model-main-row" data-status="{{ state }}" data-provider="{{ c.provider }}" data-name="{{ c.model_name }}" {% if state in ('archive','other') %}hidden{% endif %}>
+       <td>{% if can_activate %}<input type="checkbox" form="bulk-verify" name="candidate" value="{{ c.provider }}|{{ c.model_name }}|{{ price }}" aria-label="Vybrat {{ c.model_name }}">{% else %}—{% endif %}</td>
+       <td><strong>{{ c.model_name }}</strong><small>{{ c.provider }} · {{ 'V API seznamu' if c.listed else ('Referenční katalog' if known else 'Z API') }}</small></td>
+       <td><span class="status">{{ 'Ukončený' if archived else ('Nový' if known else 'Neznámá cena') }}</span>{% if not availability.get(c.provider) %}<small>Chybí klíč</small>{% endif %}</td>
+       <td>{% if known %}<strong>{{ '%g'|format(known.input_price) }} / {{ '%g'|format(known.output_price) }}</strong><small>Reference</small>{% else %}Nastavit ručně{% endif %}</td>
+       <td>Bez historie</td><td><div class="model-row-actions">
+       {% if can_activate %}<form method="post" action="{{ url_for('admin_stage_verify_model') }}" class="model-inline-form model-paid">
+         <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="provider" value="{{ c.provider }}"><input type="hidden" name="model" value="{{ c.model_name }}"><input type="hidden" name="price" value="{{ price }}"><input type="hidden" name="confirm" value="on">
+         <button class="primary-action" type="submit" title="Placený test s odhadovým limitem {{ test_budget }} USD">Ověřit a aktivovat</button></form>
+       {% elif not archived and not known %}<button class="secondary-button catalog-add" type="button" data-provider="{{ c.provider }}" data-model="{{ c.model_name }}">Nastavit</button>{% endif %}
+       </div></td></tr>
+   {% endfor %}</tbody>
+  </table><p id="models-empty" hidden>Žádný model neodpovídá filtru.</p></div>
+  <p class="model-note">Archivované modely se nepoužívají, historie zůstává. Katalog doplňuje doporučené modely s doloženou cenou a potvrzenou viditelností. Aktivace až po ověření. Technická úspěšnost není měřítkem kvality.</p>
+</section>
+<section class="panel"><details><summary>Katalog poskytovatelů, ceníky a životní cyklus</summary>
+  <div class="panelhead"><div><h2>Katalog poskytovatelů</h2><p>Kontrola každý den prostřednictvím cronu. Seznam API značí viditelnost, nikoliv ověřenou funkčnost. Změny dokumentace se označí ke kontrole.</p></div>
+    <form method="post" action="{{ url_for('admin_refresh_model_catalog') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary-button">Obnovit katalog</button></form>
+  </div>
+  <div class="catalog-scroll">
+  <table class="catalog-table"><thead><tr><th>Poskytovatel</th><th>API seznam</th><th>Ceník</th><th>Životní cyklus</th></tr></thead><tbody>
+  {% set status_names = {'ok':'Načteno','partial':'Částečný seznam','error':'Chyba kontroly','no_key':'Chybí klíč','checking':'Probíhá kontrola'} %}
+  {% for p, state in catalog.states.items() %}
+  <tr><th>{{ p }}</th><td>{{ status_names.get(state.get('status'),'Čeká na první kontrolu') }}
+    {% if state.get('requested') %}<small>Zařazeno k obnovení</small>{% endif %}
+    {% if state.get('success') %}<small>{{ state.ids|length }} ID · {{ state.success[:16]|replace('T',' ') }} UTC (poslední úspěch)</small>{% endif %}</td>
+    {% for kind, urls in [('price',price_urls),('eol',eol_urls)] %}
+      {% set doc = catalog.documents[p][kind] %}
+      <td><a href="{{ urls[p] }}" target="_blank" rel="noopener">Oficiální zdroj</a>
+      <small>{{ status_names.get(doc.get('status'),'Čeká na kontrolu') }}{% if doc.get('success') %} · {{ doc.success[:10] }}{% endif %}</small>
+      {% if doc.get('review') %}<span class="status failed">Dokument se změnil</span>
+      <form method="post" action="{{ url_for('admin_acknowledge_model_catalog') }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="provider" value="{{ p }}"><input type="hidden" name="kind" value="{{ kind }}"><input type="hidden" name="digest" value="{{ doc.digest }}">
+        <button type="submit" class="secondary-button" title="Potvrzení přečtení dokumentu, nikoli změna ceny">Potvrdit kontrolu</button>
+      </form>{% endif %}</td>
+    {% endfor %}
+  </tr>{% endfor %}
+  </tbody></table></div>
+  <p class="model-note">Referenční ceny ověřeny {{ reviewed }} (USD / 1 mil. tokenů, standardní text). API seznam cenu ani datum ukončení obvykle neobsahuje; změna zdroje není automatická změna účtování.</p>
+</details></section>
+<section class="panel">
+  <details class="model-add" {% if adding %}open{% endif %}>
+    <summary>Přidat vlastní model (pokročilé)</summary>
+    <form method="post" action="{{ url_for('admin_create_model') }}" id="model-create">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <div class="model-form-grid">
+        <label class="model-span">Předvolba (nepovinné)
+          <select id="model-preset"><option value="">Vlastní model</option>{% for preset in presets %}<option value="{{ loop.index0 }}">{{ preset.label }}</option>{% endfor %}</select>
+          <small>Orientační základní ceníky k 17. 12. 2026. Ověř aktuální ceny svého účtu.</small>
+        </label>
+        <label>Poskytovatel
+          <select name="provider" required id="new-provider">{% for provider,name in [('openai','OpenAI'),('anthropic','Anthropic'),('deepseek','DeepSeek'),('gemini','Google Gemini')] %}<option value="{{ provider }}" {% if adding and submitted.get('provider')==provider %}selected{% endif %}>{{ name }}</option>{% endfor %}</select>
+        </label>
+        <label>Model ID <input name="model_name" required maxlength="120" placeholder="např. gpt-6-luna" value="{{ submitted.get('model_name','') if adding else '' }}"></label>
+        <label>Cena vstupu ($ / 1 mil. tokenů)<input name="input_price" type="number" step="any" min="0" max="10000" required value="{{ submitted.get('input_price','') if adding else '' }}"></label>
+        <label>Cena výstupu ($ / 1 mil. tokenů)<input name="output_price" type="number" step="any" min="0" max="10000" required value="{{ submitted.get('output_price','') if adding else '' }}"></label>
+        <label>Úroveň kvality {{ quality_select(submitted.get('quality',3) if adding else 3) }}</label>
+        <label>Uvažování {{ profile_select('',submitted.get('reasoning_profile','auto') if adding else 'auto',true) }}</label>
+        <label class="model-span">Schopnosti <input name="capabilities" maxlength="250" required value="{{ submitted.get('capabilities','text,general,chat') if adding else 'text,general,chat' }}"><small>Např. text,general,chat,analysis,marketing,seo,coding</small></label>
+      </div>
+      <button class="primary-action" type="submit">Přidat neaktivní model</button>
+      <p class="model-note">Nový model nezíská žádný zákaznický provoz, dokud jej neověříš a neaktivuješ.</p>
+    </form>
+  </details>
 </section>
 {% endblock %}
 {% block scripts %}
@@ -217,9 +258,55 @@
   });
   for(const button of document.querySelectorAll('.registry-expand'))button.addEventListener('click',()=>{
     const row=document.getElementById(button.getAttribute('aria-controls'));
-    row.hidden=!row.hidden;button.setAttribute('aria-expanded',String(!row.hidden));
+    row.hidden=!row.hidden;button.setAttribute('aria-expanded',String(!row.hidden));if(!row.hidden)row.scrollIntoView({block:'nearest',inline:'start'});
   });
   filter();
+  const rows=[...document.querySelectorAll('.model-main-row')];
+  let selectedFilter='main';
+  const chips=[...document.querySelectorAll('.model-filter-chip')];
+  const search=document.getElementById('models-search'), providerFilter=document.getElementById('models-provider');
+  const selectVisible=document.getElementById('select-visible');
+  const checks=()=>[...document.querySelectorAll('input[form="bulk-verify"]')];
+  const budget={{ test_budget|tojson }}, maxBatch={{ bulk_limit|tojson }};
+  const syncBulk=()=>{
+    const chosen=checks().filter(c=>c.checked);
+    document.getElementById('bulk-selection').textContent=chosen.length ?
+      chosen.length+' modelů · odhadový limit '+(chosen.length*budget).toFixed(2)+' USD' : 'Vyber modely k ověření';
+    document.getElementById('bulk-submit').disabled=!chosen.length||chosen.length>maxBatch;
+    const visible=checks().filter(c=>!c.closest('tr').hidden);
+    selectVisible.checked=visible.length>0&&visible.every(c=>c.checked);
+    selectVisible.indeterminate=visible.some(c=>c.checked)&&!selectVisible.checked;
+  };
+  const filterRows=()=>{
+    let n=0;
+    for(const row of rows){
+      const state=row.dataset.status;
+      const matched=selectedFilter==='main'?['active','inactive','pending','unavailable','new'].includes(state):
+        selectedFilter==='ready'?['inactive','new'].includes(state):state===selectedFilter;
+      row.hidden=!(matched&&(!providerFilter.value||row.dataset.provider===providerFilter.value)
+        && row.dataset.name.toLowerCase().includes(search.value.trim().toLowerCase()));
+      if(!row.hidden)n++;
+      if(row.hidden){
+        const detail=row.nextElementSibling;
+        if(detail&&detail.classList.contains('registry-editor-row')){detail.hidden=true;row.querySelector('.registry-expand')?.setAttribute('aria-expanded','false');}
+        row.querySelectorAll('input[form="bulk-verify"]').forEach(c=>c.checked=false);
+      }
+    }
+    document.getElementById('models-empty').hidden=Boolean(n);syncBulk();
+  };
+  chips.forEach(chip=>chip.addEventListener('click',()=>{
+    selectedFilter=chip.dataset.filter;chips.forEach(c=>{c.classList.toggle('selected',c===chip);c.setAttribute('aria-pressed',String(c===chip));});filterRows();
+  }));
+  search.addEventListener('input',filterRows);providerFilter.addEventListener('change',filterRows);
+  checks().forEach(c=>c.addEventListener('change',syncBulk));
+  selectVisible.addEventListener('change',()=>{let n=0;checks().filter(c=>!c.closest('tr').hidden).forEach(c=>{c.checked=selectVisible.checked&&n++<maxBatch});syncBulk()});
+  document.querySelectorAll('.model-paid').forEach(f=>f.addEventListener('submit',e=>{
+    if(!window.confirm('Ověřit model a po úspěchu jej zapnout? Odhadový limit '+budget.toFixed(2)+' USD.')){e.preventDefault();return;}
+    const b=f.querySelector('button');b.disabled=true;b.textContent='Ověřuji…';
+  }));
+  const errorRow=document.querySelector('.registry-editor-row:not([hidden])');
+  if(errorRow){const row=errorRow.previousElementSibling;selectedFilter=['new','inactive'].includes(row.dataset.status)?'ready':row.dataset.status;chips.forEach(c=>c.classList.toggle('selected',c.dataset.filter===selectedFilter));}
+  filterRows();
 })();
 </script>
 {% endblock %}

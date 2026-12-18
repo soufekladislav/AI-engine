@@ -1746,7 +1746,7 @@ def admin_routing_analytics():
 
 def _model_registry_page(db, *, error=None, submitted=None, edit_id=None, adding=False, status=200):
     from app.model_policy import PROFILE_LABELS, PROFILES_BY_PROVIDER, effective_reasoning_profile
-    from app.model_admin import route_revision, TEST_BUDGET_USD
+    from app.model_admin import route_revision, TEST_BUDGET_USD, test_in_progress
     from app.provider_guard import provider_guard_state, route_guard_state
     from app.cost_models import ProviderTariffVersion
     from app.model_catalog import view as catalog_view, metrics, retired_for_provider, PRICE_URLS, EOL_URLS, LIMIT_BULK, REVIEWED
@@ -1763,16 +1763,49 @@ def _model_registry_page(db, *, error=None, submitted=None, edit_id=None, adding
     if not session.get("admin_models_csrf"):
         session["admin_models_csrf"] = secrets.token_urlsafe(32)
     catalog = catalog_view(db, rows)
+    retired = {row.id: retired_for_provider(row.provider, row.model_name, providers.get(row.provider), db=db) for row in rows}
+    route_guards = {row.id: route_guard_state(db, row.code) for row in rows}
+    provider_guards = {name: provider_guard_state(db, name) for name in providers}
+    queued = {item["id"] for item in catalog["queue"].get("pending", [])}
+    running = catalog["queue"].get("running") or {}
+    if running.get("id"):
+        queued.add(running["id"])
+    statuses = {}
+    for row in rows:
+        if row.provider == "mock":
+            state = "test"
+        elif row.archived_at is not None or retired[row.id]:
+            state = "archive"
+        elif row.id in queued or test_in_progress(row):
+            state = "pending"
+        elif row.enabled and (not availability.get(row.provider) or
+                provider_guards.get(row.provider, {}).get("state") == "open" or route_guards[row.id].get("state") == "open" or
+                row.verification_state in ("pending","failed","testing") or not (row.input_usd_per_million > 0 or row.output_usd_per_million > 0)):
+            state = "unavailable"
+        elif row.enabled:
+            state = "active"
+        else:
+            state = "inactive"
+        statuses[row.id] = state
+    counts = {key: list(statuses.values()).count(key) for key in ("active","archive","pending","inactive","unavailable","test")}
+    for c in catalog["candidates"]:
+        c["retired"] = retired_for_provider(c["provider"],c["model_name"],providers.get(c["provider"]),db=db) if c["lifecycle"] else False
+    counts["archive"] += sum(bool(c["retired"]) for c in catalog["candidates"])
+    counts["new"] = sum(bool(c["preset"]) and not c["retired"] for c in catalog["candidates"])
+    counts["other"] = sum(not bool(c["preset"]) and not c["retired"] for c in catalog["candidates"])
+    # Active and ready are visible first; historical and unknown models are opt-in filters.
+    rank = {"active":0,"unavailable":1,"pending":2,"inactive":3,"archive":5,"test":6}
+    rows.sort(key=lambda r: (rank[statuses[r.id]], r.provider, r.model_name))
     return render_template("models.html", models=rows, availability=availability,
+        statuses=statuses, counts=counts, queued=queued,
         catalog=catalog, metrics=metrics(db), price_urls=PRICE_URLS, eol_urls=EOL_URLS,
         reviewed=REVIEWED, bulk_limit=LIMIT_BULK,
-        retired={row.id: retired_for_provider(row.provider,row.model_name,providers.get(row.provider),db=db) for row in rows},
+        retired=retired,
         profiles=PROFILE_LABELS, profiles_by_provider=PROFILES_BY_PROVIDER,
         presets=list(catalog["reference"].values()), csrf=session["admin_models_csrf"],
         revision={row.id: route_revision(row) for row in rows},
         effective_profiles={row.id: effective_reasoning_profile(row.provider, row.model_name, row.reasoning_profile) for row in rows},
-        route_guards={row.id: route_guard_state(db, row.code) for row in rows},
-        provider_guards={name: provider_guard_state(db, name) for name in providers},
+        route_guards=route_guards, provider_guards=provider_guards,
         tariffs={row.id: tariffs.get((row.provider, row.model_name, row.input_usd_per_million, row.output_usd_per_million)) for row in rows},
         error=error, submitted=submitted or {}, edit_id=edit_id, adding=adding,
         test_budget=TEST_BUDGET_USD), status
@@ -1837,8 +1870,69 @@ def admin_verify_model(model_id: int):
     from app.model_admin import verify_route
     if not _model_registry_csrf_ok():
         return Response("Neplatný formulář. Obnov stránku.", 403)
+    activate = request.form.get("activate") == "on"
+    if activate and request.form.get("confirm") != "on":
+        return Response("Potvrď placené ověření a aktivaci.", 422)
     with SessionLocal() as db:
-        status, message, job_id = verify_route(db, model_id, request.form.get("revision"), build_providers())
+        status, message, job_id = verify_route(db, model_id, request.form.get("revision"), build_providers(),
+                                               activate_on_success=activate)
+        if not job_id:
+            db.rollback()
+            return _model_registry_page(db, error=message, status=status)
+        flash(message, "success" if status == 200 else "error")
+        flash("Detail testu: " + job_id, "model_test")
+    return redirect("/admin/models", code=303)
+
+
+@app.post("/admin/models/<int:model_id>/action")
+@require_admin
+def admin_model_action(model_id):
+    from app.model_admin import model_action
+    from app.routing_knowledge import invalidate_performance_cache
+    if not _model_registry_csrf_ok():
+        return Response("Neplatný formulář. Obnov stránku.", 403)
+    action = request.form.get("action")
+    with SessionLocal() as db:
+        if db.get_bind().dialect.name == "sqlite":
+            db.execute(update(ModelRoute).where(ModelRoute.id == model_id)
+                       .values(id=ModelRoute.id, updated_at=ModelRoute.updated_at))
+        row = db.scalar(select(ModelRoute).where(ModelRoute.id == model_id).with_for_update())
+        if row is None:
+            return Response("Model nenalezen.", 404)
+        try:
+            model_action(db, row, action, request.form.get("revision"), build_providers())
+            db.commit()
+            invalidate_performance_cache(row.code)
+        except ValueError as exc:
+            db.rollback()
+            return _model_registry_page(db, error=str(exc), status=422)
+    flash({"archive":"Model přesunut do archivu. Historie a náklady zůstaly zachované.",
+           "restore":"Model obnoven jako neaktivní; ověř před aktivací.",
+           "enable":"Model aktivován.", "disable":"Model deaktivován."}.get(action), "success")
+    return redirect("/admin/models", code=303)
+
+
+@app.post("/admin/models/catalog/activate")
+@require_admin
+def admin_stage_verify_model():
+    from app.model_catalog import stage_reference
+    from app.model_admin import verify_route, route_revision
+    if not _model_registry_csrf_ok():
+        return Response("Neplatný formulář. Obnov stránku.", 403)
+    if request.form.get("confirm") != "on":
+        return Response("Potvrď placené ověření a aktivaci.", 422)
+    with SessionLocal() as db:
+        providers = build_providers()
+        try:
+            row = stage_reference(db, request.form.get("provider"), request.form.get("model"),
+                                  request.form.get("price"), providers)
+            db.commit()
+            db.refresh(row)
+        except (ValueError, IntegrityError) as exc:
+            db.rollback()
+            return _model_registry_page(db, error=str(exc) if isinstance(exc, ValueError) else
+                "Model mezitím přibyl. Obnov stránku.", status=422)
+        status, message, job_id = verify_route(db, row.id, route_revision(row), providers, activate_on_success=True)
         if not job_id:
             db.rollback()
             return _model_registry_page(db, error=message, status=status)
@@ -1903,19 +1997,26 @@ def admin_import_model_catalog():
 @app.post("/admin/models/catalog/verify")
 @require_admin
 def admin_bulk_verify_models():
-    from app.model_catalog import queue_verifications
+    from app.model_catalog import queue_verifications, stage_reference, LIMIT_BULK
     if not _model_registry_csrf_ok():
         return Response("Neplatný formulář. Obnov stránku.", 403)
     if request.form.get("confirm") != "on":
         return Response("Potvrď odhadovaný rozpočet testů.", 422)
     with SessionLocal() as db:
         try:
+            providers = build_providers()
             ids = [int(value) for value in request.form.getlist("model_id")]
-            queue_verifications(db, ids, build_providers())
-        except (ValueError, TypeError) as exc:
+            selected = request.form.getlist("candidate")
+            if not 1 <= len(ids) + len(selected) <= LIMIT_BULK:
+                raise ValueError(f"Vyber 1 až {LIMIT_BULK} modelů pro jednu dávku testů.")
+            for value in selected:
+                provider, model, price = value.split("|", 2)
+                ids.append(stage_reference(db, provider, model, price, providers).id)
+            queue_verifications(db, ids, providers, activate_on_success=request.form.get("activate") == "on")
+        except (ValueError, TypeError, IntegrityError) as exc:
             db.rollback()
             return _model_registry_page(db, error=str(exc), status=422)
-    flash("Ověření zařazeno. Cron provede postupně jeden test; aktivace zůstává ruční.", "success")
+    flash("Ověření zařazeno. Cron provede testy po jednom; úspěšné modely se aktivují." if request.form.get("activate") == "on" else "Ověření zařazeno. Aktivace zůstává ruční.", "success")
     return redirect("/admin/models", code=303)
 
 

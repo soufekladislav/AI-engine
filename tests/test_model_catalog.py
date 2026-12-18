@@ -126,7 +126,7 @@ def test_bulk_bounded_sequential_and_revision(db,monkeypatch):
     routes=[create_route(db,p) for p in entries];db.commit()
     providers={p:adapter(p) for p in cat.PROVIDERS}
     with pytest.raises(ValueError):
-        cat.queue_verifications(db,[r.id for r in routes],providers)
+        cat.queue_verifications(db,list(range(cat.LIMIT_BULK+1)),providers)
     db.rollback()
     ids=[r.id for r in routes[:2]]
     cat.queue_verifications(db,ids,providers)
@@ -250,3 +250,162 @@ def test_actual_queued_verification_does_not_activate(monkeypatch):
         cat.set_lifecycle_override(db,row,"shutdown","2020-01-01","gpt-6-luna")
         _,trace=ranked_candidates(db,"chat","auto","Ahoj",1200,None,force_route_code=row.code)
         assert "provider_model_retired" in next(x for x in trace if x["code"]==row.code)["exclusions"]
+
+
+def test_maintenance_stages_known_available_and_archives_retired(db):
+    providers={p:adapter(p) for p in cat.PROVIDERS}
+    old=create_route(db,dict(provider="anthropic",model_name="claude-sonnet-4-5",quality=5,
+                              input_price=3,output_price=15,capabilities="text,general,chat"))
+    old.enabled=True
+    db.commit()
+    state=db.get(RuntimeSetting,"model_catalog:list:openai")
+    cat.save(state,dict(status="ok",success=cat.now().isoformat(),ids=["gpt-6-luna","gpt-6.2-sol","unpriced-model"]))
+    db.commit()
+    result=cat.maintain_registry(db,providers)
+    assert result=={"archived":1,"staged":2}
+    db.refresh(old)
+    assert old.archived_at is not None and not old.enabled
+    assert old.input_usd_per_million==3 and old.output_usd_per_million==15
+    staged=db.scalars(select(ModelRoute).where(ModelRoute.provider=="openai")).all()
+    assert {r.model_name for r in staged}=={"gpt-6-luna","gpt-6.2-sol"}
+    assert all(not r.enabled and r.verification_state=="pending" for r in staged)
+    assert cat.maintain_registry(db,providers)=={"archived":0,"staged":0}
+    assert db.get(ModelRoute,old.id) is not None
+    # Custom endpoints are not retired or auto-priced based on official lists.
+    db.get(RuntimeSetting,"model_catalog:list:anthropic").value='{"status":"error"}'
+    db.commit()
+    assert cat.maintain_registry(db,providers)=={"archived":0,"staged":0}
+
+
+def test_archive_restore_and_no_reimport(db,monkeypatch):
+    from app.model_admin import model_action
+    from app.router import ranked_candidates
+    providers={"openai":adapter()}
+    monkeypatch.setattr("app.router.build_providers",lambda:providers)
+    row=create_route(db,cat.reference_catalog()["openai","gpt-6-luna"])
+    row.enabled=True
+    row.verification_state="passed"
+    db.commit();db.refresh(row)
+    model_action(db,row,"archive",route_revision(row),providers);db.commit();db.refresh(row)
+    assert row.archived_at and not row.enabled and row.verification_state=="pending"
+    with pytest.raises(ValueError):
+        model_action(db,row,"enable",route_revision(row),providers)
+    db.rollback()
+    _,trace=ranked_candidates(db,"chat","auto","Ahoj",1200,None,force_route_code=row.code,allow_disabled_test=True)
+    assert "route_archived" in next(x for x in trace if x["code"]==row.code)["exclusions"]
+    with pytest.raises(ValueError):
+        cat.stage_reference(db,"openai","gpt-6-luna","0.1/0.5",providers)
+    db.rollback()
+    model_action(db,row,"restore",route_revision(row),providers);db.commit();db.refresh(row)
+    assert not row.archived_at and not row.enabled and row.verification_state=="pending"
+
+
+def test_more_than_four_active_and_batch_can_activate(db,monkeypatch):
+    from app.router import ranked_candidates
+    providers={"openai":adapter()}
+    monkeypatch.setattr("app.router.build_providers",lambda:providers)
+    rows=[]
+    for i in range(7):
+        r=create_route(db,dict(provider="openai",model_name=f"model-test-{i}",quality=4,
+                                  input_price=.1,output_price=.5,capabilities="text,general,chat"))
+        r.enabled=True;r.verification_state="passed";rows.append(r)
+    db.commit()
+    ranked,_=ranked_candidates(db,"chat","auto","Ahoj",1200,None)
+    assert len(ranked)==7
+    for r in rows:r.enabled=False;r.verification_state="pending"
+    db.commit()
+    cat.queue_verifications(db,[r.id for r in rows],providers,activate_on_success=True)
+    called=[]
+    def fake(session, model_id, revision, providers, *, activate_on_success=False):
+        assert activate_on_success
+        called.append(model_id)
+        return 200,"OK","job-id"
+    monkeypatch.setattr("app.model_admin.verify_route",fake)
+    assert cat.run_one_verification(db,providers)
+    assert len(called)==1
+    assert len(cat.read(db.get(RuntimeSetting,cat.QUEUE_KEY))["pending"])==6
+
+
+def test_one_click_activation_and_failure_flask(monkeypatch):
+    import os
+    if not os.getenv("DATABASE_URL","").startswith("sqlite:"):
+        pytest.skip("disposable SQLite only")
+    import flask_app as api
+    calls=[]
+    class Fake:
+        base_url="https://api.openai.com/v1"
+        def available(self):return True
+        def generate(self,model,prompt,context,max_tokens):
+            calls.append(model)
+            return SimpleNamespace(text="OK" if model!="one-click-bad" else "not OK",input_tokens=5,output_tokens=2)
+    providers={"openai":Fake()}
+    for path in ("flask_app.build_providers","app.router.build_providers","app.engine.build_providers"):
+        monkeypatch.setattr(path,lambda:providers)
+    client=api.app.test_client()
+    auth={"Authorization":"Basic "+base64.b64encode(f"{api.settings.admin_user}:{api.settings.admin_password}".encode()).decode()}
+    page=client.get("/admin/models",headers=auth)
+    assert page.status_code==200 and "Počet aktivních modelů není omezen" in page.get_data(as_text=True)
+    with client.session_transaction() as state: csrf=state["admin_models_csrf"]
+    with api.SessionLocal() as db:
+        row=db.scalar(select(ModelRoute).where(ModelRoute.model_name=="gpt-6-luna"))
+        if row is None:
+            row=create_route(db,cat.reference_catalog()["openai","gpt-6-luna"])
+        row.enabled=False;row.archived_at=None;row.verification_state="pending";db.commit();db.refresh(row)
+        id,rev=row.id,route_revision(row)
+    assert client.post(f"/admin/models/{id}/verify",headers=auth,data={"csrf":csrf,"revision":rev,"activate":"on"}).status_code==422
+    assert not calls
+    assert client.post(f"/admin/models/{id}/verify",headers=auth,data={"csrf":csrf,"revision":rev,"activate":"on","confirm":"on"}).status_code==303
+    with api.SessionLocal() as db:
+        row=db.get(ModelRoute,id);assert row.enabled and row.verification_state=="passed"
+        rev=route_revision(row)
+    assert calls==["gpt-6-luna"]
+    assert client.post(f"/admin/models/{id}/action",headers=auth,data={"csrf":csrf,"revision":rev,"action":"archive"}).status_code==303
+    with api.SessionLocal() as db:
+        row=db.get(ModelRoute,id);assert row.archived_at is not None and not row.enabled
+        bad=create_route(db,dict(provider="openai",model_name="one-click-bad",quality=3,
+                                    input_price=.1,output_price=.5,capabilities="text,general,chat"))
+        db.commit();db.refresh(bad);bid,brev=bad.id,route_revision(bad)
+    assert client.post(f"/admin/models/{bid}/verify",headers=auth,data={"csrf":csrf,"revision":brev,"activate":"on","confirm":"on"}).status_code==303
+    with api.SessionLocal() as db:
+        bad=db.get(ModelRoute,bid);assert not bad.enabled and bad.verification_state=="failed"
+    assert calls==["gpt-6-luna","one-click-bad"]
+
+
+def test_direct_candidate_stage_and_queued_activation(monkeypatch):
+    import os
+    if not os.getenv("DATABASE_URL","").startswith("sqlite:"):
+        pytest.skip("disposable SQLite only")
+    import flask_app as api
+    original=cat.reference_catalog()
+    preset=dict(original["openai","gpt-6-luna"],model_name="one-click-new",label="New test")
+    original["openai","one-click-new"]=preset
+    monkeypatch.setattr(cat,"reference_catalog",lambda *a,**k:original)
+    called=[]
+    class Fake:
+        base_url="https://api.openai.com/v1"
+        def available(self):return True
+        def generate(self,model,prompt,context,max_tokens):
+            called.append(model)
+            return SimpleNamespace(text="OK",input_tokens=5,output_tokens=2)
+    providers={"openai":Fake()}
+    for path in ("flask_app.build_providers","app.router.build_providers","app.engine.build_providers"):
+        monkeypatch.setattr(path,lambda:providers)
+    client=api.app.test_client()
+    auth={"Authorization":"Basic "+base64.b64encode(f"{api.settings.admin_user}:{api.settings.admin_password}".encode()).decode()}
+    assert client.get("/admin/models",headers=auth).status_code==200
+    with client.session_transaction() as state: csrf=state["admin_models_csrf"]
+    form={"csrf":csrf,"provider":"openai","model":"one-click-new","price":"0.1/0.5","confirm":"on"}
+    assert client.post("/admin/models/catalog/activate",headers=auth,data=dict(form,price="0/0")).status_code==422
+    assert not called
+    assert client.post("/admin/models/catalog/activate",headers=auth,data=form).status_code==303
+    with api.SessionLocal() as db:
+        row=db.scalar(select(ModelRoute).where(ModelRoute.model_name=="one-click-new"))
+        assert row and row.enabled and row.verification_state=="passed"
+        r=create_route(db,dict(provider="openai",model_name="one-click-queued",quality=3,
+                                  input_price=.1,output_price=.5,capabilities="text,general,chat"))
+        db.commit()
+        cat.queue_verifications(db,[r.id],providers,activate_on_success=True)
+        assert cat.run_one_verification(db,providers)
+        db.refresh(r)
+        assert r.enabled and r.verification_state=="passed"
+    assert called==["one-click-new","one-click-queued"]
