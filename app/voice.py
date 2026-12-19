@@ -14,6 +14,7 @@ from app.cost_models import AttemptCostRecord, JobSettlementRecord
 from app.models import Job, JobAttempt, Connector
 from app.news_ephemeral import admission_lock, NewsError
 
+STT_MODEL="gpt-transcribe"
 MAX_SECONDS=60
 MAX_WAV=44+MAX_SECONDS*32000
 MAX_TEXT=1000
@@ -47,7 +48,7 @@ def capabilities(s):
 
 def provider_stt(s,wav):
     with httpx.Client(timeout=httpx.Timeout(45,connect=10),follow_redirects=False,trust_env=False) as client:
-        r=client.post('https://api.openai.com/v1/audio/transcriptions',headers={'Authorization':'Bearer '+s.openai_api_key},files={'file':('speech.wav',wav,'audio/wav')},data={'model':'gpt-4o-mini-transcribe','language':'cs'})
+        r=client.post('https://api.openai.com/v1/audio/transcriptions',headers={'Authorization':'Bearer '+s.openai_api_key},files={'file':('speech.wav',wav,'audio/wav')},data={'model':STT_MODEL,'languages[]':'cs'})
         r.raise_for_status();text=r.json().get('text')
     if not isinstance(text,str) or not text.strip() or len(text)>12000:raise ValueError('invalid transcript')
     return {'text':text.strip()}
@@ -67,7 +68,7 @@ def run(db,s,kind,identity,rid,value):
     if kind not in ('stt','tts') or not capabilities(s).get(kind):raise VoiceError(503,'Voice capability is disabled')
     if not chat_billing.enabled_for(identity,s):raise VoiceError(403,'Verified credit account required')
     if kind=='stt':
-        units=duration(value);provider,model='openai','gpt-4o-mini-transcribe';rate=s.fresh_voice_stt_usd_per_minute;cost=units/60*rate;unit='second'
+        units=duration(value);provider,model='openai',STT_MODEL;rate=s.fresh_voice_stt_usd_per_minute;cost=units/60*rate;unit='second'
     else:
         if not isinstance(value,str) or not value.strip() or len(value)>MAX_TEXT:raise VoiceError(400,'Invalid speech text')
         # Provider cost is estimated by Unicode characters.

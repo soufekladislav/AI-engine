@@ -1,3 +1,7 @@
-# Fresh Voice 3 / Engine 0.8.29
+# Fresh Voice 3 / Engine 0.8.30
 
 Code-only rollout: STT and TTS endpoints default disabled. No schema or mandatory dependency changes. Optional Google TTS requires separate approved service step: install `google-auth[requests]>=2,<3` into the actual Engine Passenger virtualenv, run pip check and verify imports. Do not copy credentials into repository or webroot. TTS capability is false without optional SDK and configured credential file, rates, privacy and budgets. STT requires the existing OpenAI key. Validate prices and retention terms first; test on verified pilot account only. The release includes the voice module. Do not modify protected files to bypass controller.
+
+## STT migration (0.8.30)
+
+The existing REST transcription endpoint now uses `gpt-transcribe` for Czech input (`languages[]=cs`). The configured tariff and job model name must correspond to this provider model. Published audio duration rate checked 2026-12-19: USD 0.0045/minute; see https://developers.openai.com/api/docs/models/gpt-transcribe before activation. The example rate remains zero so that rollout does not automatically enable customer billing. No OpenAI speech synthesis integration is added: the existing Google TTS adapter remains optional, disabled until separately configured and verified. Do not retain recording or transcript in Engine diagnostics. Test real transcription and playback with the explicitly allowed Fresh Chat pilot account before wider rollout.
