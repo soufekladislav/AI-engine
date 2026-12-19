@@ -1,9 +1,9 @@
 {
-  "version": "0.8.29",
+  "version": "0.8.30",
   "archive": "fresh-ai-engine.zip",
-  "sha256": "a9c567b05a4722dc10275e14d91e2db5eaeeed45dfd7c5ff39edad3cde092077",
+  "sha256": "957df51ff4c10f9995b0861ead58821c91b4670c6f6c1fb360afa4b6caed2a2c",
   "kind": "source-overlay",
-  "source_commit": "625563be5c37de35efba8ffb73ad7b87606872e7",
+  "source_commit": "bc5cc004648918189126c0a1eba76ae82430aac2",
   "files": [
     "flask_app.py",
     "app/promo_credits.py",
