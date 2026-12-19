@@ -31,10 +31,18 @@ def duration(wav):
             return n/16000
     except (ValueError,EOFError,wave.Error):raise VoiceError(400,'Invalid mono 16kHz PCM WAV') from None
 
+def google_tts_ready():
+    try:
+        from google.oauth2.service_account import Credentials
+        from google.auth.transport.requests import Request
+        return True
+    except ImportError:
+        return False
+
 def capabilities(s):
     base=bool(s.fresh_voice_enabled and s.fresh_voice_privacy_confirmed and s.fresh_chat_customer_billing and s.fresh_voice_daily_requests>0 and s.fresh_voice_max_request_usd>0)
     return {'stt':bool(base and s.openai_api_key and s.openai_base_url.rstrip('/')=='https://api.openai.com/v1' and s.fresh_voice_stt_usd_per_minute>0),
-            'tts':bool(base and s.fresh_voice_google_credentials and Path(s.fresh_voice_google_credentials).is_file() and s.fresh_voice_tts_usd_per_million>0),
+            'tts':bool(base and s.fresh_voice_google_credentials and Path(s.fresh_voice_google_credentials).is_file() and s.fresh_voice_tts_usd_per_million>0 and google_tts_ready()),
             'max_seconds':MAX_SECONDS,'max_text':MAX_TEXT,'version':1}
 
 def provider_stt(s,wav):

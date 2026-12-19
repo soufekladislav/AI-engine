@@ -45,3 +45,13 @@ def test_voice_paid_ledger_and_privacy(monkeypatch):
         assert 'private transcript' not in job.response_preview
         bill=db.get(JobBilling,job.id);assert bill.account_id==aid and bill.credits_charged>0
         assert balance(db,aid)<1000
+
+def test_optional_google_sdk_gate(monkeypatch,tmp_path):
+    from app import voice
+    from types import SimpleNamespace
+    credentials=tmp_path/'credentials.json';credentials.write_text('{}')
+    settings=SimpleNamespace(fresh_voice_enabled=True,fresh_voice_privacy_confirmed=True,fresh_chat_customer_billing=True,fresh_voice_daily_requests=10,fresh_voice_max_request_usd=.1,openai_api_key='test',openai_base_url='https://api.openai.com/v1',fresh_voice_stt_usd_per_minute=.06,fresh_voice_google_credentials=str(credentials),fresh_voice_tts_usd_per_million=4)
+    monkeypatch.setattr(voice,'google_tts_ready',lambda:False)
+    assert voice.capabilities(settings)['stt'] and not voice.capabilities(settings)['tts']
+    monkeypatch.setattr(voice,'google_tts_ready',lambda:True)
+    assert voice.capabilities(settings)['tts']

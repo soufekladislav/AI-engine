@@ -1,0 +1,3 @@
+# Fresh Voice 3 / Engine 0.8.29
+
+Code-only rollout: STT and TTS endpoints default disabled. No schema or mandatory dependency changes. Optional Google TTS requires separate approved service step: install `google-auth[requests]>=2,<3` into the actual Engine Passenger virtualenv, run pip check and verify imports. Do not copy credentials into repository or webroot. TTS capability is false without optional SDK and configured credential file, rates, privacy and budgets. STT requires the existing OpenAI key. Validate prices and retention terms first; test on verified pilot account only. The release includes the voice module. Do not modify protected files to bypass controller.
