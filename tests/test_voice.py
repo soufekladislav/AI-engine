@@ -41,6 +41,7 @@ def test_voice_paid_ledger_and_privacy(monkeypatch):
     assert len(calls)==1
     with api.SessionLocal() as db:
         job=db.scalar(select(Job).where(Job.operation=='voice.stt'))
+        assert job.model_name==voice.STT_MODEL
         assert job.prompt_payload is None and job.context_payload is None and job.response_payload is None
         assert 'private transcript' not in job.response_preview
         bill=db.get(JobBilling,job.id);assert bill.account_id==aid and bill.credits_charged>0
@@ -55,3 +56,24 @@ def test_optional_google_sdk_gate(monkeypatch,tmp_path):
     assert voice.capabilities(settings)['stt'] and not voice.capabilities(settings)['tts']
     monkeypatch.setattr(voice,'google_tts_ready',lambda:True)
     assert voice.capabilities(settings)['tts']
+
+def test_openai_transcription_multipart(monkeypatch):
+    from app import voice
+    from types import SimpleNamespace
+    import httpx
+    calls=[]
+    def handler(request):
+        calls.append(request)
+        assert str(request.url)=='https://api.openai.com/v1/audio/transcriptions'
+        assert request.headers['authorization']=='Bearer mock-only'
+        raw=request.read()
+        assert b'name="model"\r\n\r\ngpt-transcribe\r\n' in raw
+        assert b'name="languages[]"\r\n\r\ncs\r\n' in raw
+        assert b'name="language"' not in raw
+        assert b'filename="speech.wav"' in raw
+        assert wav_bytes() in raw
+        return httpx.Response(200,json={'text':'  Ahoj, tady Fresh Voice.  '})
+    real_client=httpx.Client
+    monkeypatch.setattr(voice.httpx,'Client',lambda **kw:real_client(transport=httpx.MockTransport(handler),**kw))
+    assert voice.provider_stt(SimpleNamespace(openai_api_key='mock-only'),wav_bytes())=={'text':'Ahoj, tady Fresh Voice.'}
+    assert len(calls)==1

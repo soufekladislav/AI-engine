@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'app/chat_usage.py'
+      - 'app/voice.py'
+      - 'tests/test_voice.py'
       - 'app/promo_credits.py'
       - 'tests/test_promo_credits.py'
       - 'app/news_ephemeral.py'
