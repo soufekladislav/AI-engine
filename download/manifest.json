@@ -1,9 +1,9 @@
 {
-  "version": "0.8.28",
+  "version": "0.8.29",
   "archive": "fresh-ai-engine.zip",
-  "sha256": "4cc3b4a7c2c8a4e53fda72858c95f337829d5ea1b3d584bda2fcc940bc8b4e20",
+  "sha256": "a9c567b05a4722dc10275e14d91e2db5eaeeed45dfd7c5ff39edad3cde092077",
   "kind": "source-overlay",
-  "source_commit": "efa072dfaa8e599a8800c3c2614a646cb752e768",
+  "source_commit": "625563be5c37de35efba8ffb73ad7b87606872e7",
   "files": [
     "flask_app.py",
     "app/promo_credits.py",
@@ -91,6 +91,8 @@
     "app/templates/admin_analytics.html",
     "docs-analytics.md",
     "app/task_workflows.py",
-    "app/templates/task_workflows.html"
+    "app/templates/task_workflows.html",
+    "app/voice.py",
+    "docs-fresh-voice-pilot.md"
   ]
 }
