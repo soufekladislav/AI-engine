@@ -41,6 +41,17 @@ class Settings(BaseSettings):
     fresh_chat_customer_billing_fresh_ids: str = ""  # optional pilot Fresh Account IDs, empty = all
     fresh_chat_reporting_secret: str = ""  # distinct Engine->Chat read-only directory secret
 
+    # Explicit paid pilot; no enabled voice provider by default.
+    fresh_voice_enabled: bool = False
+    fresh_voice_privacy_confirmed: bool = False
+    fresh_voice_stt_usd_per_minute: float = 0.0
+    fresh_voice_tts_usd_per_million: float = 0.0
+    fresh_voice_google_credentials: str = ""
+    fresh_voice_google_voice: str = "cs-CZ-Wavenet-B"
+    fresh_voice_max_request_usd: float = 0.0
+    fresh_voice_daily_requests: int = 0
+    fresh_voice_parallel: int = 2
+
     # Fresh News is opt-in only after contractual provider ZDR verification.
     fresh_news_enabled: bool = False
     fresh_news_zdr_confirmed: bool = False
@@ -121,3 +132,4 @@ def get_settings() -> Settings:
     # Explicit _env_file is intentional: cPanel Passenger and cron can have
     # different current working directories.
     return Settings(_env_file=str(ENV_FILE), _env_file_encoding="utf-8")
+

@@ -1278,6 +1278,33 @@ def approve_hosted_chat_work():
         return json_error(str(exc),exc.status)
 
 
+@app.get("/v1/internal/voice/capabilities")
+@require_api_key
+def internal_voice_capabilities():
+    if not getattr(g,"trusted_chat",False):return json_error("Dedicated Chat service required",403)
+    from app.voice import capabilities
+    response=jsonify(ok=True,**capabilities(settings));response.headers["Cache-Control"]="no-store";return response
+
+
+@app.post("/v1/internal/voice/<kind>")
+@require_api_key
+def internal_voice(kind):
+    if not getattr(g,"trusted_chat",False):return json_error("Dedicated Chat service required",403)
+    if kind not in ('stt','tts') or request.content_length is None or request.content_length>2100000:return json_error("Invalid Voice request",413)
+    from app.voice import run,VoiceError,MAX_WAV
+    try:
+        if kind=='stt':
+            body=json.loads(request.form.get('identity','{}'));rid=request.form.get('request_id');audio=request.files.get('audio')
+            if audio is None:return json_error("Missing audio",400)
+            value=audio.stream.read(MAX_WAV+1)
+        else:
+            data=request.get_json(silent=True) or {};body=data.get('identity');rid=data.get('request_id');value=data.get('text')
+        with SessionLocal() as db:
+            response=jsonify(run(db,settings,kind,body,rid,value));response.headers['Cache-Control']='no-store';return response
+    except (VoiceError,chat_billing.ChatBillingError) as exc:return json_error(str(exc),exc.status)
+    except Exception:return json_error('Voice processing unavailable',503)
+
+
 @app.post("/v1/internal/news/run")
 @require_api_key
 def internal_news_run():
@@ -3352,3 +3379,4 @@ def not_found(_):
 @app.errorhandler(500)
 def internal_error(_):
     return json_error("Internal server error", 500)
+
